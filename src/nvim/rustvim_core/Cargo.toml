@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 libc = { workspace = true }
 thiserror = { workspace = true }
+rustvim_unicode = { path = "../rustvim_unicode" }
 
 [dev-dependencies]
 rustvim_tracing = { path = "../rustvim_tracing" }

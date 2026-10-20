@@ -1,0 +1,5 @@
+[package]
+name = "rustvim_unicode"
+version = "0.1.0"
+edition = "2024"
+description = "Safe Unicode operations and Neovim-compatible byte handling"

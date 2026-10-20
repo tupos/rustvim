@@ -63,6 +63,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rustvim_tracing",
+ "rustvim_unicode",
  "thiserror",
 ]
 
@@ -73,6 +74,7 @@ dependencies = [
  "rust_os",
  "rustvim_core",
  "rustvim_tracing",
+ "rustvim_unicode",
 ]
 
 [[package]]
@@ -84,6 +86,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
 ]
+
+[[package]]
+name = "rustvim_unicode"
+version = "0.1.0"
 
 [[package]]
 name = "sharded-slab"

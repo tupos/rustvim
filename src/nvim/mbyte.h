@@ -10,6 +10,7 @@
 #include "nvim/ascii_defs.h"
 #include "nvim/cmdexpand_defs.h"  // IWYU pragma: keep
 #include "nvim/eval/typval_defs.h"  // IWYU pragma: keep
+#include "nvim/func_attr.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mbyte_defs.h"  // IWYU pragma: keep
 #include "nvim/option_vars.h"
@@ -19,6 +20,11 @@
 
 #include "mbyte.h.generated.h"
 #include "mbyte.h.inline.generated.h"
+
+/// Returns the byte length of Neovim's extended UTF-8 representation.
+DLLEXPORT int utf_char2len(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
+/// Encodes one value without a NUL terminator; writes utf_char2len(c) bytes.
+DLLEXPORT int utf_char2bytes(int c, char *buf) REAL_FATTR_NONNULL_ALL;
 
 enum {
   kInvalidByteCells = 4,
