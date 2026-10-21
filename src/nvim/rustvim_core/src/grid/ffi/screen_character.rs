@@ -1,5 +1,7 @@
 //! C boundary adapters for screen-character operations.
 
+use rustvim_unicode::decoding::DecodeError;
+
 use super::super::GlyphMapping;
 use super::super::MAX_SCHAR_SIZE;
 use super::super::NULL_TERMINATOR;
@@ -138,10 +140,19 @@ pub extern "C" fn schar_cells(sc: VimSCharT) -> libc::c_int {
     schar_cells_impl(sc, &glyph_mapping)
 }
 
+/// Returns zero for an empty glyph and the first byte for malformed input.
 #[unsafe(no_mangle)]
 pub extern "C" fn schar_get_first_codepoint(sc: VimSCharT) -> libc::c_int {
     let glyph_mapping = lock_glyph_mapping();
-    schar_get_first_codepoint_impl(sc, &glyph_mapping)
+    match schar_get_first_codepoint_impl(sc, &glyph_mapping) {
+        Ok(decoded) => decoded.value as libc::c_int,
+        Err(DecodeError::EmptyInput) => 0,
+        Err(_) => {
+            let glyph = glyph_mapping.resolve(sc);
+            // Every decoding error other than EmptyInput has a leading byte.
+            libc::c_int::from(glyph.as_bytes()[0])
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

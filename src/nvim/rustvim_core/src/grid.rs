@@ -60,6 +60,9 @@ use popup_surface::PopupMenuSurfaceOutput;
 use popup_surface::PopupMenuSurfaceRequest;
 pub(crate) use row::GridRow;
 pub(crate) use row::GridRowSegment;
+use rustvim_unicode::decoding::DecodeError;
+use rustvim_unicode::decoding::DecodedCodepoint;
+use rustvim_unicode::decoding::decode;
 pub(crate) use store::GridStore;
 pub(crate) use store::GridStoreError;
 use store::GridStoreResult;
@@ -2547,9 +2550,13 @@ fn schar_cells_impl(sc: VimSCharT, glyph_map: &GlyphMapping) -> libc::c_int {
     mbyte::utf_ptr2cells(glyph.as_c_str())
 }
 
-fn schar_get_first_codepoint_impl(sc: VimSCharT, glyph_map: &GlyphMapping) -> libc::c_int {
+/// Decodes a screen character without replacing decoding errors with C sentinels.
+fn schar_get_first_codepoint_impl(
+    sc: VimSCharT,
+    glyph_map: &GlyphMapping,
+) -> Result<DecodedCodepoint, DecodeError> {
     let glyph = glyph_map.resolve(sc);
-    mbyte::utf_ptr2char(glyph.as_c_str())
+    decode(glyph.as_bytes())
 }
 
 /// Returns the length of the schar.
@@ -3244,7 +3251,7 @@ impl BorderCanvas<'_> {
 ///
 /// An absent composing codepoint is represented as `None` instead of the C
 /// implementation's NUL sentinel. A zero base represents an absent neighbor.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct CellCodepoints {
     /// The first codepoint in the cell.
     base: i32,
@@ -3335,30 +3342,40 @@ impl GlyphBuff {
         &self.buff[..self.len as usize]
     }
 
+    /// Borrows the glyph with its existing trailing NUL for C operations.
     fn as_c_str(&self) -> &CStr {
-        self.as_c_str_from(0)
-    }
-
-    /// Returns the NUL-terminated suffix beginning at `offset`.
-    fn as_c_str_from(&self, offset: usize) -> &CStr {
-        assert!(offset <= self.len as usize);
-        CStr::from_bytes_with_nul(&self.buff[offset..=self.len as usize])
+        CStr::from_bytes_with_nul(&self.buff[..=self.len as usize])
             .expect("glyph buffer must contain exactly one trailing NUL")
     }
 
     /// Decodes the base and first composing codepoint used for shaping.
+    ///
+    /// Malformed sequences consume one raw byte, preserving rendering behavior.
+    /// Successful decoding advances by the consumed length, including overlong
+    /// representations whose byte count differs from their re-encoded value.
     fn first_two_codepoints(&self) -> CellCodepoints {
-        let base = mbyte::utf_ptr2char(self.as_c_str());
-        if base == 0 {
+        let bytes = self.as_bytes();
+        let decoded = match decode(bytes) {
+            Ok(decoded) => decoded,
+            Err(DecodeError::EmptyInput) => return CellCodepoints::default(),
+            Err(_) => DecodedCodepoint {
+                value: u32::from(bytes[0]),
+                len: 1,
+            },
+        };
+        if decoded.value == 0 {
             return CellCodepoints::default();
         }
 
-        let base_len = mbyte::utf_ptr2len(self.as_c_str());
-        let composing = match mbyte::utf_ptr2char(self.as_c_str_from(base_len)) {
-            0 => None,
-            codepoint => Some(codepoint),
+        let composing = match decode(&bytes[decoded.len..]) {
+            Ok(next) => (next.value != 0).then_some(next.value as i32),
+            Err(DecodeError::EmptyInput) => None,
+            Err(_) => Some(i32::from(bytes[decoded.len])),
         };
-        CellCodepoints { base, composing }
+        CellCodepoints {
+            base: decoded.value as i32,
+            composing,
+        }
     }
 
     /// Replaces the shaping codepoints while preserving remaining modifiers.
@@ -5382,23 +5399,90 @@ mod tests {
         assert_eq!(super::schar_cells_impl(sc, &gm), 1);
     }
 
+    /// Checks decoded values and consumed lengths for inline and mapped glyphs.
     #[test]
-    fn schar_get_first_codepoint() {
+    fn schar_get_first_codepoint_returns_value_and_length() {
         let mut gm = GlyphMapping::new();
-        let test_cases: &[(&[u8], libc::c_int)] = &[
-            (b"", 0),
-            (b"A", 0x41),
-            ("é".as_bytes(), 0xe9),
-            ("界".as_bytes(), 0x754c),
-            ("界\u{301}".as_bytes(), 0x754c),
-            (&[0xc2, 0x7f], 0xc2),
+        let cases: &[(&[u8], u32, usize)] = &[
+            (b"A", 0x41, 1),
+            ("é".as_bytes(), 0xe9, 2),
+            ("界".as_bytes(), 0x754c, 3),
+            ("界\u{301}".as_bytes(), 0x754c, 3),
+            (&[0xc1, 0x81], 0x41, 2),
+            (&[0xc0, 0x80], 0, 2),
+            (&[0xed, 0xa0, 0x80], 0xd800, 3),
+            (&[0xf8, 0x88, 0x80, 0x80, 0x80], 0x20_0000, 5),
+            (&[0xfd, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf], 0x7fff_ffff, 6),
         ];
 
-        for &(bytes, expected_codepoint) in test_cases {
+        for &(bytes, value, len) in cases {
             let sc = super::schar_from_bytes(bytes, &mut gm);
             assert_eq!(
                 super::schar_get_first_codepoint_impl(sc, &gm),
-                expected_codepoint
+                Ok(DecodedCodepoint { value, len }),
+                "{bytes:x?}"
+            );
+        }
+    }
+
+    /// Keeps empty, malformed, and incomplete glyph errors visible to Rust.
+    #[test]
+    fn schar_get_first_codepoint_reports_decode_errors() {
+        let mut gm = GlyphMapping::new();
+        let cases: &[(&[u8], DecodeError)] = &[
+            (b"", DecodeError::EmptyInput),
+            (&[0x80], DecodeError::InvalidLeadingByte { byte: 0x80 }),
+            (
+                &[0xc2, 0x7f],
+                DecodeError::InvalidContinuationByte {
+                    offset: 1,
+                    byte: 0x7f,
+                },
+            ),
+            (
+                &[0xe2, 0x82],
+                DecodeError::IncompleteSequence {
+                    required: 3,
+                    available: 2,
+                },
+            ),
+        ];
+
+        for &(bytes, error) in cases {
+            let sc = super::schar_from_bytes(bytes, &mut gm);
+            assert_eq!(
+                super::schar_get_first_codepoint_impl(sc, &gm),
+                Err(error),
+                "{bytes:x?}"
+            );
+        }
+    }
+
+    /// Preserves shaping boundaries for legacy encodings and malformed bytes.
+    #[test]
+    fn glyph_shaping_codepoints_preserve_legacy_boundaries() {
+        let cases: &[(&[u8], i32, Option<i32>)] = &[
+            (b"", 0, None),
+            ("ل\u{64e}\u{651}".as_bytes(), 0x644, Some(0x64e)),
+            ("界\u{301}".as_bytes(), 0x754c, Some(0x301)),
+            (&[0xc1, 0x81, 0xcc, 0x81], 0x41, Some(0x301)),
+            (&[0xc0, 0x80, 0xcc, 0x81], 0, None),
+            (&[b'A', 0xc0, 0x80], 0x41, None),
+            (&[0xc2, 0x7f], 0xc2, Some(0x7f)),
+            (&[0xe2, 0x82], 0xe2, Some(0x82)),
+            (&[b'A', 0xe2, 0x82], 0x41, Some(0xe2)),
+            (
+                &[0xf8, 0x88, 0x80, 0x80, 0x80, 0xcc, 0x81],
+                0x20_0000,
+                Some(0x301),
+            ),
+        ];
+
+        for &(bytes, base, composing) in cases {
+            assert_eq!(
+                GlyphBuff::from_bytes(bytes).first_two_codepoints(),
+                CellCodepoints { base, composing },
+                "{bytes:x?}"
             );
         }
     }
@@ -5413,6 +5497,21 @@ mod tests {
 
         let actual = line.map(|sc| gm.resolve(sc).as_bytes().to_vec());
         let expected = ["ﺲ", "ﻠ", "ﻣ"].map(|glyph| glyph.as_bytes().to_vec());
+        assert_eq!(actual, expected);
+    }
+
+    /// A malformed neighboring cell must not join otherwise isolated Arabic.
+    #[test]
+    fn line_do_arabic_shape_preserves_malformed_neighbor() {
+        let mut gm = GlyphMapping::new();
+        let malformed = &[0xc2, 0x7f];
+        let input = ["ل".as_bytes(), malformed, "م".as_bytes()];
+        let mut line = input.map(|bytes| super::schar_from_bytes(bytes, &mut gm));
+
+        ArabicShaper::new(&mut gm).shape(&mut line);
+
+        let actual = line.map(|sc| gm.resolve(sc).as_bytes().to_vec());
+        let expected = ["ﻝ".as_bytes(), malformed, "ﻡ".as_bytes()].map(|bytes| bytes.to_vec());
         assert_eq!(actual, expected);
     }
 
