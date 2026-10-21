@@ -1,4 +1,4 @@
-//! C boundary adapters for Neovim-compatible codepoint operations.
+//! C boundary adapters for Neovim-compatible codepoint and indexing operations.
 
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -11,6 +11,9 @@ use crate::decoding::decode;
 use crate::decoding::sequence_len;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
+use crate::indexing::IndexEncoding;
+use crate::indexing::byte_offset;
+use crate::indexing::measure_prefix;
 
 /// Returns the encoded length through Neovim's existing C ABI.
 #[unsafe(no_mangle)]
@@ -171,10 +174,98 @@ pub unsafe extern "C" fn utf_ptr2_char_info(input: *const u8, len: usize) -> i32
         .map_or(-1, |decoded| decoded.value.wrapping_add(adjustment) as i32)
 }
 
+/// Borrows an indexed prefix and completes its final partial sequence.
+///
+/// # Safety
+///
+/// `input` must be non-null and readable for `len` bytes. If the prefix ends
+/// inside a valid sequence, its remaining bytes through the first invalid
+/// continuation must also be readable in the same allocation. The bytes must
+/// remain immutable and valid for the returned lifetime.
+unsafe fn read_indexing_input<'a>(input: *const u8, len: usize) -> &'a [u8] {
+    // SAFETY: The caller guarantees the counted prefix and its borrow lifetime.
+    let prefix = unsafe { slice::from_raw_parts(input, len) };
+    let Some(start) = prefix.iter().rposition(|byte| byte & 0xc0 != 0x80) else {
+        return prefix;
+    };
+    let Err(DecodeError::IncompleteSequence { required, .. }) = decode(&prefix[start..]) else {
+        return prefix;
+    };
+    // SAFETY: The caller guarantees the incomplete sequence's readable tail,
+    // and read_prefix stops at its first invalid continuation, including NUL.
+    let tail = unsafe { read_prefix(input.add(start), required) };
+    // SAFETY: Both parts occupy the same allocation and remain immutable.
+    unsafe { slice::from_raw_parts(input, start + tail.len()) }
+}
+
+/// Adds a byte prefix's UTF-32 and UTF-16 lengths to native counters.
+///
+/// # Safety
+///
+/// `input` must satisfy read_indexing_input() for `len` bytes. Both output
+/// pointers must be non-null, aligned, and readable and writable for one usize.
+/// The output counters may alias each other.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_utflen(
+    input: *const c_char,
+    len: usize,
+    codepoints: *mut usize,
+    codeunits: *mut usize,
+) {
+    // SAFETY: The caller provides the counted prefix and any partial final tail.
+    let input = unsafe { read_indexing_input(input.cast(), len) };
+    let lengths = measure_prefix(input, len).expect("borrowed input includes the measured prefix");
+    // SAFETY: Both counters are valid. Sequential raw accesses preserve aliasing
+    // behavior, and wrapping addition retains C's unsigned counter arithmetic.
+    unsafe {
+        *codepoints = (*codepoints).wrapping_add(lengths.utf32);
+        *codeunits = (*codeunits).wrapping_add(lengths.utf16);
+    }
+}
+
+/// Converts a native character index, returning -1 when it is out of range.
+///
+/// # Safety
+///
+/// For nonzero `index`, `input` must be non-null and readable for `len` bytes.
+/// If UTF-16 lookup reaches a partial final sequence, its remaining bytes
+/// through the first invalid continuation must also be readable in the same
+/// allocation. Index zero returns zero without accessing the input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_utf_index_to_bytes(
+    input: *const c_char,
+    len: usize,
+    index: usize,
+    use_utf16_units: bool,
+) -> isize {
+    if index == 0 {
+        return 0;
+    }
+    // SAFETY: The caller provides the readable indexed prefix.
+    let prefix = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
+    let encoding = if use_utf16_units {
+        IndexEncoding::Utf16
+    } else {
+        IndexEncoding::Utf32
+    };
+    match byte_offset(prefix, len, index, encoding) {
+        Ok(offset) => offset as isize,
+        Err(_) if use_utf16_units => {
+            // A complete non-BMP tail can supply one additional UTF-16 unit.
+            // SAFETY: Lookup reached the final sequence; the caller supplies its tail.
+            let input = unsafe { read_indexing_input(input.cast(), len) };
+            byte_offset(input, len, index, encoding).map_or(-1, |offset| offset as isize)
+        }
+        Err(_) => -1,
+    }
+}
+
 /// Checks the C boundary's lengths, write limits, and terminator behavior.
 #[cfg(test)]
 mod tests {
     use super::c_int;
+    use super::mb_utf_index_to_bytes;
+    use super::mb_utflen;
     use super::utf_byte2len;
     use super::utf_char2bytes;
     use super::utf_char2len;
@@ -297,5 +388,119 @@ mod tests {
             assert_eq!(utf_ptr2len_len(input.as_ptr().cast(), 6), 6);
             assert_eq!(utf_ptr2_char_info(input.as_ptr(), 6), i32::MAX);
         }
+    }
+
+    /// Keeps existing output counts and includes embedded NUL bytes.
+    #[test]
+    fn measurement_export_adds_to_native_counters() {
+        let input = "A\0😀B".as_bytes();
+        let mut codepoints = 7;
+        let mut codeunits = 11;
+        // SAFETY: The complete input and both independent counters are valid.
+        unsafe {
+            mb_utflen(
+                input.as_ptr().cast(),
+                input.len(),
+                &mut codepoints,
+                &mut codeunits,
+            );
+        }
+        assert_eq!(codepoints, 11);
+        assert_eq!(codeunits, 16);
+    }
+
+    /// Measures complete tails but clamps byte offsets to the supplied prefix.
+    #[test]
+    fn indexing_exports_complete_partial_codepoints() {
+        let input = "A😀B".as_bytes();
+        for len in 2..=5 {
+            let mut codepoints = 0;
+            let mut codeunits = 0;
+            // SAFETY: The allocation includes the complete final sequence.
+            unsafe {
+                mb_utflen(input.as_ptr().cast(), len, &mut codepoints, &mut codeunits);
+                assert_eq!(
+                    mb_utf_index_to_bytes(input.as_ptr().cast(), len, 2, false),
+                    len as isize
+                );
+                assert_eq!(
+                    mb_utf_index_to_bytes(input.as_ptr().cast(), len, 2, true),
+                    len as isize
+                );
+                assert_eq!(
+                    mb_utf_index_to_bytes(input.as_ptr().cast(), len, 3, true),
+                    len as isize
+                );
+                assert_eq!(
+                    mb_utf_index_to_bytes(input.as_ptr().cast(), len, 4, true),
+                    -1
+                );
+            }
+            assert_eq!(codepoints, 2);
+            assert_eq!(codeunits, 3);
+        }
+    }
+
+    /// Stops tail reads at invalid continuations or a terminating NUL.
+    #[test]
+    fn indexing_exports_preserve_malformed_and_truncated_offsets() {
+        let prefix = [b'A', 0xf0];
+        // SAFETY: The indexed ASCII byte is complete; lookup must not inspect the tail.
+        assert_eq!(
+            unsafe { mb_utf_index_to_bytes(prefix.as_ptr().cast(), prefix.len(), 1, true) },
+            1
+        );
+        for input in [&[0xf0, 0x9f, 0x98, b'A'][..], &[0xe2, 0x82, 0][..]] {
+            for len in 1..input.len() {
+                let mut codepoints = 0;
+                let mut codeunits = 0;
+                // SAFETY: Every tail byte through the first invalid byte is present.
+                unsafe {
+                    mb_utflen(input.as_ptr().cast(), len, &mut codepoints, &mut codeunits);
+                    for utf16 in [false, true] {
+                        assert_eq!(
+                            mb_utf_index_to_bytes(input.as_ptr().cast(), len, 1, utf16),
+                            len as isize
+                        );
+                        assert_eq!(
+                            mb_utf_index_to_bytes(input.as_ptr().cast(), len, 2, utf16),
+                            -1
+                        );
+                    }
+                }
+                assert_eq!(codepoints, 1);
+                assert_eq!(codeunits, 1);
+            }
+        }
+    }
+
+    /// Preserves empty inputs, unsigned counter wrapping, and aliased outputs.
+    #[test]
+    fn indexing_exports_preserve_native_counter_updates() {
+        let mut codepoints = usize::MAX;
+        let mut codeunits = usize::MAX;
+        // SAFETY: An empty prefix requires no input bytes; both counters are valid.
+        unsafe {
+            mb_utflen(b"".as_ptr().cast(), 0, &mut codepoints, &mut codeunits);
+            assert_eq!(mb_utf_index_to_bytes(b"".as_ptr().cast(), 0, 0, false), 0);
+            assert_eq!(mb_utf_index_to_bytes(b"".as_ptr().cast(), 0, 1, false), -1);
+        }
+        assert_eq!(codepoints, usize::MAX);
+        assert_eq!(codeunits, usize::MAX);
+        // SAFETY: The single ASCII byte and both counters are valid.
+        unsafe {
+            mb_utflen(b"A".as_ptr().cast(), 1, &mut codepoints, &mut codeunits);
+        }
+        assert_eq!(codepoints, 0);
+        assert_eq!(codeunits, 0);
+
+        let input = "A😀".as_bytes();
+        let mut combined = 7;
+        let output = &raw mut combined;
+        // SAFETY: The complete input is readable, and both outputs may alias.
+        unsafe {
+            mb_utflen(input.as_ptr().cast(), input.len(), output, output);
+        }
+        assert_eq!(combined, 12);
     }
 }

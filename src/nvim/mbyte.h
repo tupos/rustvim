@@ -39,6 +39,14 @@ DLLEXPORT int utf_ptr2len_len(const char *p, int size)
 /// Decodes an explicit multibyte width; malformed input returns a negative value.
 DLLEXPORT int32_t utf_ptr2CharInfo_impl(const uint8_t *p, uintptr_t len)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+/// Adds UTF-32/UTF-16 lengths for len bytes, including embedded NULs.
+/// Completes a final partial codepoint using readable bytes beyond len.
+DLLEXPORT void mb_utflen(const char *s, size_t len, size_t *codepoints, size_t *codeunits)
+  REAL_FATTR_NONNULL_ALL;
+/// Converts a character index; returns -1 when it is out of range.
+/// Uses the same partial-codepoint rule as mb_utflen().
+DLLEXPORT ssize_t mb_utf_index_to_bytes(const char *s, size_t len, size_t index, bool use_utf16_units)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 
 enum {
   kInvalidByteCells = 4,
