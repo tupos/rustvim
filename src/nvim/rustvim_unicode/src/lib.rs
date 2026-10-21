@@ -1,4 +1,5 @@
 //! Safe Unicode operations and Neovim-compatible byte handling.
 
+pub mod decoding;
 pub mod encoding;
 pub mod ffi;

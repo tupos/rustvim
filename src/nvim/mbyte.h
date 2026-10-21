@@ -25,6 +25,20 @@
 DLLEXPORT int utf_char2len(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
 /// Encodes one value without a NUL terminator; writes utf_char2len(c) bytes.
 DLLEXPORT int utf_char2bytes(int c, char *buf) REAL_FATTR_NONNULL_ALL;
+/// Returns the leading-byte width; invalid leading bytes occupy one byte.
+DLLEXPORT int utf_byte2len(int b) REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
+/// Decodes one value; malformed sequences return their first byte.
+DLLEXPORT int utf_ptr2char(const char *p)
+  REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT REAL_FATTR_NONNULL_ALL;
+/// Returns zero for NUL, one for malformed input, or the sequence width.
+DLLEXPORT int utf_ptr2len(const char *p)
+  REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT REAL_FATTR_NONNULL_ALL;
+/// Returns the required width, including for incomplete bounded sequences.
+DLLEXPORT int utf_ptr2len_len(const char *p, int size)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+/// Decodes an explicit multibyte width; malformed input returns a negative value.
+DLLEXPORT int32_t utf_ptr2CharInfo_impl(const uint8_t *p, uintptr_t len)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 
 enum {
   kInvalidByteCells = 4,

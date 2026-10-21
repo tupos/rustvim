@@ -1,9 +1,14 @@
-//! C entry points for the safe codepoint encoder.
+//! C boundary adapters for Neovim-compatible codepoint operations.
 
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ptr;
+use std::slice;
 
+use crate::decoding::DecodeError;
+use crate::decoding::DecodedCodepoint;
+use crate::decoding::decode;
+use crate::decoding::sequence_len;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 
@@ -29,11 +34,154 @@ pub unsafe extern "C" fn utf_char2bytes(codepoint: c_int, buffer: *mut c_char) -
     bytes.len() as c_int
 }
 
+/// Borrows only the readable prefix needed by one sequence.
+///
+/// # Safety
+///
+/// The first byte and each byte inspected before an invalid continuation or
+/// `limit` must be readable in one allocation. `limit` must be in 1..=6.
+/// The prefix must remain valid and immutable for the returned lifetime.
+unsafe fn read_prefix<'a>(input: *const u8, limit: usize) -> &'a [u8] {
+    let mut len = 1;
+    for index in 1..limit {
+        // SAFETY: The caller guarantees this byte, and the previous iteration
+        // stops before advancing past a NUL or other invalid continuation.
+        let byte = unsafe { *input.add(index) };
+        len = index + 1;
+        if byte & 0xc0 != 0x80 {
+            break;
+        }
+    }
+    // SAFETY: The first byte is guaranteed by the caller; every later byte
+    // in this prefix was just read. The caller guarantees the borrow lifetime.
+    unsafe { slice::from_raw_parts(input, len) }
+}
+
+/// Decodes a C pointer while retaining the safe decoder's structured errors.
+///
+/// # Safety
+///
+/// `input` must be non-null and readable through the first sequence, the
+/// first invalid continuation, or `limit` bytes, whichever comes first.
+/// The first byte must remain readable even when `limit` is zero.
+unsafe fn decode_pointer(input: *const u8, limit: usize) -> Result<DecodedCodepoint, DecodeError> {
+    // SAFETY: The first byte is readable under the caller's contract.
+    let first = unsafe { *input };
+    let available = sequence_len(first)?.min(limit.max(1));
+    // SAFETY: The bound is in 1..=6 and the caller guarantees this readable
+    // prefix through the first invalid continuation.
+    let bytes = unsafe { read_prefix(input, available) };
+    decode(bytes)
+}
+
+/// Returns the lead-byte width through Neovim's existing C ABI.
+///
+/// Invalid leading bytes and integers outside the byte range return one.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_byte2len(byte: c_int) -> c_int {
+    match u8::try_from(byte) {
+        Ok(first) => sequence_len(first).unwrap_or(1) as c_int,
+        Err(_) => 1,
+    }
+}
+
+/// Decodes one codepoint, returning the first byte for invalid input.
+///
+/// # Safety
+///
+/// `input` must be non-null and readable through its first sequence or the
+/// first invalid continuation byte, including a terminating NUL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_ptr2char(input: *const c_char) -> c_int {
+    // SAFETY: The caller guarantees the sequence or its first invalid byte.
+    let result = unsafe { decode_pointer(input.cast(), usize::MAX) };
+    match result {
+        Ok(decoded) => decoded.value as c_int,
+        // SAFETY: The first byte remains readable even when decoding fails.
+        Err(_) => c_int::from(unsafe { *input.cast::<u8>() }),
+    }
+}
+
+/// Returns zero for NUL, one for invalid input, or the first sequence's width.
+///
+/// # Safety
+///
+/// `input` must satisfy the readable-prefix requirements of utf_ptr2char().
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_ptr2len(input: *const c_char) -> c_int {
+    // SAFETY: The caller guarantees the first byte.
+    if unsafe { *input } == 0 {
+        return 0;
+    }
+    // SAFETY: The caller guarantees the sequence or its first invalid byte.
+    unsafe { decode_pointer(input.cast(), usize::MAX) }.map_or(1, |decoded| decoded.len as c_int)
+}
+
+/// Returns the required width, including for valid incomplete prefixes.
+///
+/// # Safety
+///
+/// `input` must be non-null and its first byte must always be readable.
+/// Later bytes must be readable up to `size`, the sequence width, or the
+/// first invalid continuation byte, whichever comes first.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_ptr2len_len(input: *const c_char, size: c_int) -> c_int {
+    let limit = usize::try_from(size).unwrap_or(0);
+    // SAFETY: The caller guarantees the bounded prefix and its first byte.
+    match unsafe { decode_pointer(input.cast(), limit) } {
+        Ok(decoded) => decoded.len as c_int,
+        Err(DecodeError::IncompleteSequence { required, .. }) => required as c_int,
+        Err(_) => 1,
+    }
+}
+
+/// Decodes the explicit width used by Neovim's CharInfo helper.
+///
+/// # Safety
+///
+/// For widths zero through six, `input` must be non-null and readable
+/// through `len.max(2)` bytes or the first invalid continuation, whichever
+/// comes first. Widths above six return -1 without reading the pointer.
+#[unsafe(export_name = "utf_ptr2CharInfo_impl")]
+pub unsafe extern "C" fn utf_ptr2_char_info(input: *const u8, len: usize) -> i32 {
+    if len > 6 {
+        return -1;
+    }
+    // SAFETY: The requested prefix is in 2..=6 under the caller's contract.
+    let bytes = unsafe { read_prefix(input, len.max(2)) };
+    if len < 2 {
+        if bytes[1] & 0xc0 != 0x80 {
+            return -1;
+        }
+        // The old C helper encodes illegal lead bytes with the high bit set.
+        let value = (u32::from(bytes[0]) << 6) + u32::from(bytes[1]);
+        return (value | (1 << 31)) as i32;
+    }
+    if sequence_len(bytes[0]) == Ok(len) {
+        return decode(bytes).map_or(-1, |decoded| decoded.value as i32);
+    }
+
+    // Retain C results when an explicit width differs from the leading byte.
+    // Decode a canonical lead and adjust the value for the original byte.
+    let mut canonical = [0; 6];
+    canonical[..bytes.len()].copy_from_slice(bytes);
+    canonical[0] = (u8::MAX << (8 - len)) | (bytes[0] & (0x7f >> len));
+    let adjustment = u32::from(bytes[0]).wrapping_sub(u32::from(canonical[0])) << (6 * (len - 1));
+    decode(&canonical[..bytes.len()])
+        .map_or(-1, |decoded| decoded.value.wrapping_add(adjustment) as i32)
+}
+
 /// Checks the C boundary's lengths, write limits, and terminator behavior.
 #[cfg(test)]
 mod tests {
+    use super::c_int;
+    use super::utf_byte2len;
     use super::utf_char2bytes;
     use super::utf_char2len;
+    use super::utf_ptr2_char_info;
+    use super::utf_ptr2char;
+    use super::utf_ptr2len;
+    use super::utf_ptr2len_len;
     use crate::encoding::encoded_len;
 
     /// Checks the exported length at standard and legacy range boundaries.
@@ -79,5 +227,75 @@ mod tests {
         let written = unsafe { utf_char2bytes(0x400_0000, output.as_mut_ptr().add(1).cast()) };
         assert_eq!(written, 6);
         assert_eq!(output, [0xa5, 0xfc, 0x84, 0x80, 0x80, 0x80, 0x80, 0xa5]);
+    }
+
+    /// Checks NUL and illegal lead bytes through the public C entry points.
+    #[test]
+    fn decoder_exports_preserve_nul_and_illegal_lead_bytes() {
+        for first in [0_u8, 0x41, 0x80, 0xfe, 0xff] {
+            let input = [first];
+            // SAFETY: These lead bytes require only the single provided byte.
+            unsafe {
+                assert_eq!(utf_ptr2char(input.as_ptr().cast()), c_int::from(first));
+                assert_eq!(utf_ptr2len(input.as_ptr().cast()), c_int::from(first != 0));
+                assert_eq!(utf_ptr2len_len(input.as_ptr().cast(), 1), 1);
+            }
+            assert_eq!(utf_byte2len(c_int::from(first)), 1);
+        }
+    }
+
+    /// Checks early termination before reading beyond a two-byte C string.
+    #[test]
+    fn decoder_exports_stop_at_a_terminating_nul() {
+        for (first, len) in [(0xc2, 2), (0xe2, 3), (0xf0, 4), (0xf8, 5), (0xfc, 6)] {
+            let input = [first, 0];
+            // SAFETY: Both bytes are readable; the NUL stops every adapter.
+            unsafe {
+                assert_eq!(utf_ptr2char(input.as_ptr().cast()), c_int::from(first));
+                assert_eq!(utf_ptr2len(input.as_ptr().cast()), 1);
+                assert_eq!(utf_ptr2len_len(input.as_ptr().cast(), 6), 1);
+                assert_eq!(utf_ptr2_char_info(input.as_ptr(), len), -1);
+            }
+        }
+    }
+
+    /// Checks required widths without reading beyond the supplied bound.
+    #[test]
+    fn bounded_export_preserves_incomplete_sequences() {
+        let input = [0xf0_u8];
+        for size in [-1, 0, 1] {
+            // SAFETY: The adapter can read the first byte but no later byte.
+            assert_eq!(unsafe { utf_ptr2len_len(input.as_ptr().cast(), size) }, 4);
+        }
+        let input = [0xf0_u8, 0x90];
+        // SAFETY: Exactly two bytes are available under this bound.
+        assert_eq!(unsafe { utf_ptr2len_len(input.as_ptr().cast(), 2) }, 4);
+    }
+
+    /// Checks CharInfo's negative markers and explicit-width arithmetic.
+    #[test]
+    fn charinfo_export_preserves_legacy_results() {
+        for len in [0, 1] {
+            let input = [0x80, 0x80];
+            // SAFETY: Widths zero and one require these two readable bytes.
+            assert_eq!(
+                unsafe { utf_ptr2_char_info(input.as_ptr(), len) },
+                i32::MIN + 0x2080
+            );
+        }
+        let input = [0xe2, 0x82, 0xac];
+        // SAFETY: The input supplies every byte read for both widths.
+        unsafe {
+            assert_eq!(utf_ptr2_char_info(input.as_ptr(), 3), 0x20ac);
+            assert_eq!(utf_ptr2_char_info(input.as_ptr(), 2), 0x882);
+        }
+        let input = [0xfd, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf];
+        // SAFETY: All six bytes are readable; these calls need no trailing NUL.
+        unsafe {
+            assert_eq!(utf_ptr2char(input.as_ptr().cast()), i32::MAX);
+            assert_eq!(utf_ptr2len(input.as_ptr().cast()), 6);
+            assert_eq!(utf_ptr2len_len(input.as_ptr().cast(), 6), 6);
+            assert_eq!(utf_ptr2_char_info(input.as_ptr(), 6), i32::MAX);
+        }
     }
 }
