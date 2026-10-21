@@ -47,6 +47,13 @@ DLLEXPORT void mb_utflen(const char *s, size_t len, size_t *codepoints, size_t *
 /// Uses the same partial-codepoint rule as mb_utflen().
 DLLEXPORT ssize_t mb_utf_index_to_bytes(const char *s, size_t len, size_t index, bool use_utf16_units)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+/// Finds the containing codepoint; malformed bytes have offsets { 0, 1 }.
+/// base limits backward lookup; p_len limits bytes starting at p_in.
+DLLEXPORT CharBoundsOff utf_cp_bounds_len(const char *base, const char *p_in, int p_len)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+/// Finds the containing codepoint in a NUL-terminated byte stream.
+DLLEXPORT CharBoundsOff utf_cp_bounds(const char *base, const char *p_in)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 
 enum {
   kInvalidByteCells = 4,

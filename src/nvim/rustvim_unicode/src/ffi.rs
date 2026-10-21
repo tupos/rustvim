@@ -13,7 +13,20 @@ use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
+use crate::indexing::codepoint_bounds;
 use crate::indexing::measure_prefix;
+
+/// Byte distances returned by Neovim's C codepoint-boundary ABI.
+///
+/// This layout stays at the FFI boundary; safe Rust returns a byte range.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CharBoundsOff {
+    /// Number of bytes to move backward to the first byte of the codepoint.
+    pub begin_off: i8,
+    /// Number of bytes to move forward to the byte after the codepoint.
+    pub end_off: i8,
+}
 
 /// Returns the encoded length through Neovim's existing C ABI.
 #[unsafe(no_mangle)]
@@ -260,15 +273,82 @@ pub unsafe extern "C" fn mb_utf_index_to_bytes(
     }
 }
 
+/// Finds codepoint boundaries within a native byte stream.
+///
+/// Malformed or incomplete sequences return the current byte's bounds.
+///
+/// # Safety
+///
+/// `base` and `input` must be non-null pointers into the same allocation,
+/// with `base <= input` and `len > 0`. The bytes from `base` through `input`
+/// must be readable. Later bytes must be readable through the end of the
+/// sequence, the first invalid continuation (including NUL), or `len` bytes
+/// starting at `input`, whichever comes first. All bytes remain immutable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_cp_bounds_len(
+    base: *const c_char,
+    input: *const c_char,
+    len: c_int,
+) -> CharBoundsOff {
+    let input = input.cast::<u8>();
+    let mut start = input;
+    let mut index = 0;
+    while start != base.cast() && index < 5 {
+        // SAFETY: The current byte is between base and input, inclusive.
+        if unsafe { *start } & 0xc0 != 0x80 {
+            break;
+        }
+        // SAFETY: start has not reached base, so the previous byte is readable.
+        start = unsafe { start.sub(1) };
+        index += 1;
+    }
+
+    // SAFETY: start remains between base and input, inclusive.
+    let width = sequence_len(unsafe { *start }).unwrap_or(1);
+    let remaining = width.saturating_sub(index);
+    let limit = if remaining > 0 && remaining <= len as usize {
+        remaining
+    } else {
+        1
+    };
+    // SAFETY: limit is in 1..=6 and within len; the caller provides the
+    // sequence through its first invalid continuation, where reading stops.
+    let tail = unsafe { read_prefix(input, limit) };
+    // SAFETY: The scanned prefix and tail occupy one readable, immutable allocation.
+    let bytes = unsafe { slice::from_raw_parts(start, index + tail.len()) };
+    let bounds = codepoint_bounds(bytes, index).expect("the borrowed window includes input");
+    CharBoundsOff {
+        begin_off: (index - bounds.start) as i8,
+        end_off: (bounds.end - index) as i8,
+    }
+}
+
+/// Finds codepoint boundaries in a native stream terminated by NUL.
+///
+/// # Safety
+///
+/// The pointers must satisfy utf_cp_bounds_len() with a limit of c_int::MAX.
+/// A complete sequence or an invalid continuation, including a terminating
+/// NUL, must be readable before that limit is reached.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_cp_bounds(base: *const c_char, input: *const c_char) -> CharBoundsOff {
+    // SAFETY: The caller guarantees the readable prefix and terminated tail.
+    unsafe { utf_cp_bounds_len(base, input, c_int::MAX) }
+}
+
 /// Checks the C boundary's lengths, write limits, and terminator behavior.
 #[cfg(test)]
 mod tests {
+    use super::CharBoundsOff;
     use super::c_int;
+    use super::codepoint_bounds;
     use super::mb_utf_index_to_bytes;
     use super::mb_utflen;
     use super::utf_byte2len;
     use super::utf_char2bytes;
     use super::utf_char2len;
+    use super::utf_cp_bounds;
+    use super::utf_cp_bounds_len;
     use super::utf_ptr2_char_info;
     use super::utf_ptr2char;
     use super::utf_ptr2len;
@@ -502,5 +582,106 @@ mod tests {
             mb_utflen(input.as_ptr().cast(), input.len(), output, output);
         }
         assert_eq!(combined, 12);
+    }
+
+    /// Checks native offsets for every byte of standard and six-byte legacy encodings.
+    #[test]
+    fn boundary_exports_preserve_offsets() {
+        for input in [
+            "A😀e\u{301}".as_bytes(),
+            &[0xfd, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf],
+        ] {
+            for index in 0..input.len() {
+                let range = codepoint_bounds(input, index).unwrap();
+                let expected = CharBoundsOff {
+                    begin_off: (index - range.start) as i8,
+                    end_off: (range.end - index) as i8,
+                };
+                // SAFETY: Both pointers and each complete sequence are within input.
+                unsafe {
+                    let base = input.as_ptr().cast();
+                    let current = input.as_ptr().add(index).cast();
+                    assert_eq!(
+                        utf_cp_bounds_len(base, current, (input.len() - index) as c_int),
+                        expected
+                    );
+                    assert_eq!(utf_cp_bounds(base, current), expected);
+                }
+            }
+        }
+    }
+
+    /// Avoids reading beyond single-byte inputs even when the native limit is huge.
+    #[test]
+    fn boundary_exports_do_not_borrow_the_entire_limit() {
+        for byte in [0_u8, b'A', 0x80, 0xfe, 0xff] {
+            let input = [byte];
+            let expected = CharBoundsOff {
+                begin_off: 0,
+                end_off: 1,
+            };
+            // SAFETY: These single-byte inputs require no surrounding readable bytes.
+            unsafe {
+                let pointer = input.as_ptr().cast();
+                assert_eq!(utf_cp_bounds_len(pointer, pointer, c_int::MAX), expected);
+                assert_eq!(utf_cp_bounds(pointer, pointer), expected);
+            }
+        }
+    }
+
+    /// Honors explicit lower and upper bounds without requiring a trailing NUL.
+    #[test]
+    fn boundary_exports_respect_native_bounds() {
+        let input = [0xfc_u8, 0x84, 0x80, 0x80, 0x80, 0x80];
+        let expected = CharBoundsOff {
+            begin_off: 0,
+            end_off: 1,
+        };
+        for end in 1..input.len() {
+            for index in 0..end {
+                // SAFETY: The explicit limit restricts all reads to this prefix.
+                assert_eq!(
+                    unsafe {
+                        utf_cp_bounds_len(
+                            input.as_ptr().cast(),
+                            input.as_ptr().add(index).cast(),
+                            (end - index) as c_int,
+                        )
+                    },
+                    expected
+                );
+            }
+        }
+        for start in 1..input.len() {
+            for index in start..input.len() {
+                // SAFETY: The pointers and bounded suffix belong to the same array.
+                assert_eq!(
+                    unsafe {
+                        utf_cp_bounds_len(
+                            input.as_ptr().add(start).cast(),
+                            input.as_ptr().add(index).cast(),
+                            (input.len() - index) as c_int,
+                        )
+                    },
+                    expected
+                );
+            }
+        }
+    }
+
+    /// Stops an unbounded lookup at NUL before reading a missing legacy tail.
+    #[test]
+    fn boundary_exports_stop_at_terminating_nul() {
+        let input = [0xfc_u8, 0];
+        let expected = CharBoundsOff {
+            begin_off: 0,
+            end_off: 1,
+        };
+        // SAFETY: The readable NUL terminates any attempted continuation lookup.
+        unsafe {
+            let pointer = input.as_ptr().cast();
+            assert_eq!(utf_cp_bounds_len(pointer, pointer, c_int::MAX), expected);
+            assert_eq!(utf_cp_bounds(pointer, pointer), expected);
+        }
     }
 }

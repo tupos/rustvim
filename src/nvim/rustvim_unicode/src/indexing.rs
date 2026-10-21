@@ -1,9 +1,11 @@
-//! Safe UTF-32/UTF-16 measurement and byte-index conversion.
+//! Safe UTF-32/UTF-16 measurement, byte-index conversion, and codepoint boundaries.
 //!
 //! These operations preserve Neovim's handling of arbitrary bytes, including
 //! legacy encodings, embedded NULs, and incomplete final sequences.
 
 #![forbid(unsafe_code)]
+
+use std::ops::Range;
 
 use crate::decoding::DecodeError;
 use crate::decoding::decode;
@@ -31,7 +33,7 @@ pub enum IndexEncoding {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[error("index {index} exceeds length {len}")]
 pub struct IndexOutOfBounds {
-    /// Requested index, in bytes for measurement or encoding units for lookup.
+    /// Requested byte position, byte limit, or index in encoding units.
     pub index: usize,
     /// Available length in the same units as the requested index.
     pub len: usize,
@@ -141,6 +143,44 @@ pub fn byte_offset(
     Err(IndexOutOfBounds { index, len: units })
 }
 
+/// Returns the byte range containing the codepoint at `index`.
+///
+/// `index` must identify an existing byte. A position inside a multibyte
+/// sequence returns that sequence's entire range. Combining marks remain
+/// separate codepoints, and embedded NUL bytes occupy one byte.
+///
+/// Uses Neovim's decoder, including its legacy encodings of up to six bytes.
+/// Malformed or truncated sequences return only the byte at `index`, matching
+/// `utf_cp_bounds_len`. The slice bounds limit both backward and forward lookup.
+///
+/// # Errors
+///
+/// Returns `IndexOutOfBounds` when `index >= input.len()`.
+pub fn codepoint_bounds(input: &[u8], index: usize) -> Result<Range<usize>, IndexOutOfBounds> {
+    let byte = *input.get(index).ok_or(IndexOutOfBounds {
+        index,
+        len: input.len(),
+    })?;
+    let single_byte = index..index + 1;
+    if byte.is_ascii() {
+        return Ok(single_byte);
+    }
+
+    // A supported six-byte sequence can begin at most five bytes earlier.
+    let search_start = index.saturating_sub(5);
+    let Some(relative_start) = input[search_start..=index]
+        .iter()
+        .rposition(|&byte| byte & 0xc0 != 0x80)
+    else {
+        return Ok(single_byte);
+    };
+    let start = search_start + relative_start;
+    match decode(&input[start..]) {
+        Ok(decoded) if index < start + decoded.len => Ok(start..start + decoded.len),
+        _ => Ok(single_byte),
+    }
+}
+
 /// Compatibility checks against standard Rust text and native C fixtures.
 #[cfg(test)]
 mod tests {
@@ -148,6 +188,7 @@ mod tests {
     use super::IndexOutOfBounds;
     use super::UtfLengths;
     use super::byte_offset;
+    use super::codepoint_bounds;
     use super::measure_prefix;
 
     /// Uses standard character boundaries and UTF-16 lengths as independent oracles.
@@ -378,6 +419,125 @@ mod tests {
                     len: 1
                 })
             );
+        }
+    }
+
+    /// Checks every byte against standard character boundaries, including NULs and marks.
+    #[test]
+    fn codepoint_bounds_match_standard_text() {
+        for text in ["ASCII", "iÀiiⱠiⱠⱠ𐀀i", "e\u{301}", "界بِيَّ", "A\0😀B"] {
+            for (start, character) in text.char_indices() {
+                let end = start + character.len_utf8();
+                for index in start..end {
+                    assert_eq!(
+                        codepoint_bounds(text.as_bytes(), index),
+                        Ok(start..end),
+                        "{text:?}: {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Preserves ranges for overlong encodings, surrogates, and five/six-byte sequences.
+    #[test]
+    fn codepoint_bounds_accept_legacy_sequences() {
+        let cases: &[&[u8]] = &[
+            &[0xc0, 0x80],
+            &[0xe0, 0x80, 0xaf],
+            &[0xed, 0xa0, 0x80],
+            &[0xf4, 0x90, 0x80, 0x80],
+            &[0xf8, 0x88, 0x80, 0x80, 0x80],
+            &[0xfd, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf],
+        ];
+        for &input in cases {
+            for index in 0..input.len() {
+                assert_eq!(
+                    codepoint_bounds(input, index),
+                    Ok(0..input.len()),
+                    "{input:x?}: {index}"
+                );
+            }
+        }
+    }
+
+    /// Keeps malformed bytes separate and recovers at the next complete sequence.
+    #[test]
+    fn codepoint_bounds_recover_from_malformed_input() {
+        let invalid: &[&[u8]] = &[
+            &[0x80, 0xbf],
+            &[0xfe, 0xff],
+            &[0xc3, b'A'],
+            &[0xe2, 0x82, b'A'],
+            &[0xe2, b'A', 0x80],
+            &[0xf0, 0x90, 0x80, 0],
+        ];
+        for &input in invalid {
+            for index in 0..input.len() {
+                assert_eq!(
+                    codepoint_bounds(input, index),
+                    Ok(index..index + 1),
+                    "{input:x?}: {index}"
+                );
+            }
+        }
+
+        let input = &[b'A', 0xe2, 0x82, b'B', 0xc3, 0xa9, 0x80];
+        let expected = [0..1, 1..2, 2..3, 3..4, 4..6, 4..6, 6..7];
+        for (index, range) in expected.into_iter().enumerate() {
+            assert_eq!(codepoint_bounds(input, index), Ok(range));
+        }
+    }
+
+    /// Prevents either slice boundary from being crossed during lookup.
+    #[test]
+    fn codepoint_bounds_respect_slice_limits() {
+        let cases: &[&[u8]] = &[
+            &[0xc3, 0xa9],
+            &[0xe2, 0xb1, 0xa0],
+            &[0xf0, 0x90, 0x80, 0x80],
+            &[0xf8, 0x88, 0x80, 0x80, 0x80],
+            &[0xfc, 0x84, 0x80, 0x80, 0x80, 0x80],
+        ];
+        for &input in cases {
+            for end in 1..input.len() {
+                for index in 0..end {
+                    assert_eq!(codepoint_bounds(&input[..end], index), Ok(index..index + 1));
+                }
+            }
+            for start in 1..input.len() {
+                let tail = &input[start..];
+                for index in 0..tail.len() {
+                    assert_eq!(codepoint_bounds(tail, index), Ok(index..index + 1));
+                }
+            }
+        }
+    }
+
+    /// Rejects empty input, the end position, and indices that could overflow arithmetic.
+    #[test]
+    fn codepoint_bounds_reject_missing_bytes() {
+        for input in [b"".as_slice(), b"abc".as_slice()] {
+            for index in [input.len(), input.len() + 1, usize::MAX] {
+                assert_eq!(
+                    codepoint_bounds(input, index),
+                    Err(IndexOutOfBounds {
+                        index,
+                        len: input.len(),
+                    })
+                );
+            }
+        }
+    }
+
+    /// Treats surplus continuation bytes independently after a complete legacy sequence.
+    #[test]
+    fn codepoint_bounds_handle_long_continuation_runs() {
+        let mut input = vec![0x80; 8192];
+        input[0] = 0xfc;
+        assert_eq!(codepoint_bounds(&input, 5), Ok(0..6));
+        for index in 6..input.len() {
+            assert_eq!(codepoint_bounds(&input, index), Ok(index..index + 1));
         }
     }
 }

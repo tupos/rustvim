@@ -1732,54 +1732,6 @@ int mb_off_next(const char *base, const char *p)
   return utfc_ptr2len(p - head_off) - head_off;
 }
 
-/// Returns the offset in bytes from "p_in" to the first and one-past-end bytes
-/// of the codepoint it points to.
-/// "p_in" can point anywhere in a stream of bytes.
-/// "p_len" limits number of bytes after "p_in".
-/// Note: Counts individual codepoints of composed characters separately.
-CharBoundsOff utf_cp_bounds_len(char const *base, char const *p_in, int p_len)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
-{
-  assert(base <= p_in && p_len > 0);
-  uint8_t const *const b = (uint8_t *)base;
-  uint8_t const *const p = (uint8_t *)p_in;
-  if (*p < 0x80U) {  // be quick for ASCII
-    return (CharBoundsOff){ 0, 1 };
-  }
-
-  int const max_first_off = -MIN((int)(p - b), MB_MAXCHAR - 1);
-  int first_off = 0;
-  for (; utf_is_trail_byte(p[first_off]); first_off--) {
-    if (first_off == max_first_off) {  // failed to find first byte
-      return (CharBoundsOff){ 0, 1 };
-    }
-  }
-
-  int const max_end_off = utf8len_tab[p[first_off]] + first_off;
-  if (max_end_off <= 0 || max_end_off > p_len) {  // illegal or incomplete sequence
-    return (CharBoundsOff){ 0, 1 };
-  }
-
-  for (int end_off = 1; end_off < max_end_off; end_off++) {
-    if (!utf_is_trail_byte(p[end_off])) {  // not enough trail bytes
-      return (CharBoundsOff){ 0, 1 };
-    }
-  }
-
-  return (CharBoundsOff){ .begin_off = (int8_t)-first_off, .end_off = (int8_t)max_end_off };
-}
-
-/// Returns the offset in bytes from "p_in" to the first and one-past-end bytes
-/// of the codepoint it points to.
-/// "p_in" can point anywhere in a stream of bytes.
-/// Stream must be NUL-terminated.
-/// Note: Counts individual codepoints of composed characters separately.
-CharBoundsOff utf_cp_bounds(char const *base, char const *p_in)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
-{
-  return utf_cp_bounds_len(base, p_in, INT_MAX);
-}
-
 // Find the next illegal byte sequence.
 void utf_find_illegal(void)
 {
