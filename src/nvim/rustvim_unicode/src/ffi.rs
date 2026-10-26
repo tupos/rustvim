@@ -1,5 +1,6 @@
 //! C boundary adapters for Neovim-compatible codepoint and indexing operations.
 
+use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ptr;
@@ -9,6 +10,7 @@ use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
 use crate::decoding::sequence_len;
+use crate::decoding::validate;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::indexing::IndexEncoding;
@@ -336,6 +338,34 @@ pub unsafe extern "C" fn utf_cp_bounds(base: *const c_char, input: *const c_char
     unsafe { utf_cp_bounds_len(base, input, c_int::MAX) }
 }
 
+/// Validates a native byte span or a NUL-terminated string.
+///
+/// A null `end` stops at NUL; an explicit end includes embedded NUL bytes.
+/// An end at or before `input` denotes an empty, valid range.
+///
+/// # Safety
+///
+/// `input` must be non-null. With a null `end`, it must point to a readable,
+/// immutable NUL-terminated string. Otherwise both pointers must belong to the
+/// same allocation, including its one-past position, and any bytes between
+/// `input` and a later `end` must remain readable and immutable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_valid_string(input: *const c_char, end: *const c_char) -> bool {
+    let bytes = if end.is_null() {
+        // SAFETY: The caller provides an immutable NUL-terminated string.
+        unsafe { CStr::from_ptr(input) }.to_bytes()
+    } else {
+        if end <= input {
+            return true;
+        }
+        // SAFETY: Both pointers belong to the same allocation, with end after input.
+        let len = unsafe { end.offset_from(input) } as usize;
+        // SAFETY: The caller guarantees this explicit span is readable and immutable.
+        unsafe { slice::from_raw_parts(input.cast::<u8>(), len) }
+    };
+    validate(bytes).is_ok()
+}
+
 /// Checks the C boundary's lengths, write limits, and terminator behavior.
 #[cfg(test)]
 mod tests {
@@ -353,6 +383,7 @@ mod tests {
     use super::utf_ptr2char;
     use super::utf_ptr2len;
     use super::utf_ptr2len_len;
+    use super::utf_valid_string;
     use crate::encoding::encoded_len;
 
     /// Checks the exported length at standard and legacy range boundaries.
@@ -682,6 +713,69 @@ mod tests {
             let pointer = input.as_ptr().cast();
             assert_eq!(utf_cp_bounds_len(pointer, pointer, c_int::MAX), expected);
             assert_eq!(utf_cp_bounds(pointer, pointer), expected);
+        }
+    }
+
+    /// Validates the explicit span, including NULs, without inspecting its suffix.
+    #[test]
+    fn validation_export_respects_explicit_spans() {
+        let input = b"A\xc3\xa9\0\xff";
+        for (len, expected) in [
+            (0, true),
+            (1, true),
+            (2, false),
+            (3, true),
+            (4, true),
+            (5, false),
+        ] {
+            // SAFETY: Both pointers bound a readable span within the same array.
+            let actual =
+                unsafe { utf_valid_string(input.as_ptr().cast(), input.as_ptr().add(len).cast()) };
+            assert_eq!(actual, expected, "length {len}");
+        }
+    }
+
+    /// Stops at the first NUL only when the native end pointer is null.
+    #[test]
+    fn validation_export_preserves_nul_termination() {
+        let cases: &[(&[u8], bool)] = &[
+            (&[0], true),
+            (&[b'A', 0, 0xff], true),
+            (&[b'A', 0xc3, 0], false),
+            (&[0xe2, 0x82, 0], false),
+            (&[0xfc, 0x84, 0x80, 0x80, 0x80, 0x80, 0, 0xff], true),
+        ];
+        for &(input, expected) in cases {
+            // SAFETY: Every case contains a readable terminating NUL.
+            assert_eq!(
+                unsafe { utf_valid_string(input.as_ptr().cast(), std::ptr::null()) },
+                expected,
+                "{input:x?}"
+            );
+        }
+    }
+
+    /// Accepts a bounded legacy sequence without requiring a trailing NUL.
+    #[test]
+    fn validation_export_accepts_unterminated_spans() {
+        let input = [0xfd_u8, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf];
+        for len in 0..=input.len() {
+            // SAFETY: The explicit end stays within or one past this readable array.
+            let actual =
+                unsafe { utf_valid_string(input.as_ptr().cast(), input.as_ptr().add(len).cast()) };
+            assert_eq!(actual, len == 0 || len == input.len(), "length {len}");
+        }
+    }
+
+    /// Preserves empty and reversed ranges without examining the invalid bytes.
+    #[test]
+    fn validation_export_accepts_empty_ranges() {
+        let input = [0xff_u8; 2];
+        // SAFETY: All pointers belong to this array; neither range requires a read.
+        unsafe {
+            let base = input.as_ptr().cast();
+            assert!(utf_valid_string(base, base));
+            assert!(utf_valid_string(input.as_ptr().add(1).cast(), base));
         }
     }
 }

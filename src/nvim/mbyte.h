@@ -54,6 +54,10 @@ DLLEXPORT CharBoundsOff utf_cp_bounds_len(const char *base, const char *p_in, in
 /// Finds the containing codepoint in a NUL-terminated byte stream.
 DLLEXPORT CharBoundsOff utf_cp_bounds(const char *base, const char *p_in)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+/// Validates Neovim-compatible sequences; a null end stops at the first NUL.
+/// With an explicit end, embedded NUL bytes are included.
+DLLEXPORT bool utf_valid_string(const char *s, const char *end)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(1);
 
 enum {
   kInvalidByteCells = 4,

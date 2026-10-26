@@ -96,6 +96,24 @@ pub fn decode(input: &[u8]) -> Result<DecodedCodepoint, DecodeError> {
     Ok(DecodedCodepoint { value, len })
 }
 
+/// Validates every byte as part of a complete Neovim-compatible sequence.
+///
+/// This checks byte structure, including legacy five/six-byte encodings,
+/// overlong encodings, surrogates, and values above the Unicode scalar range.
+/// Embedded NUL bytes are ordinary one-byte codepoints. Empty input is valid.
+///
+/// # Errors
+///
+/// Returns the decoder's error for the first failing sequence. Continuation
+/// offsets are relative to that sequence's leading byte.
+pub fn validate(mut input: &[u8]) -> Result<(), DecodeError> {
+    while !input.is_empty() {
+        let decoded = decode(input)?;
+        input = &input[decoded.len..];
+    }
+    Ok(())
+}
+
 /// Checks successful decoding and structured failures for arbitrary bytes.
 #[cfg(test)]
 mod tests {
@@ -103,6 +121,7 @@ mod tests {
     use super::DecodedCodepoint;
     use super::decode;
     use super::sequence_len;
+    use super::validate;
 
     /// Checks every Unicode scalar using independently encoded standard text.
     #[test]
@@ -209,5 +228,99 @@ mod tests {
         assert_eq!(decode(&[]), Err(DecodeError::EmptyInput));
         assert_eq!(sequence_len(0), Ok(1));
         assert_eq!(decode(b"\0rest"), Ok(DecodedCodepoint { value: 0, len: 1 }));
+    }
+
+    /// Accepts complete standard text, including empty input and embedded NULs.
+    #[test]
+    fn validation_accepts_standard_text() {
+        for text in ["", "ASCII", "界بِيَّ", "e\u{301}", "A😀B", "A\0B\0"] {
+            assert!(std::str::from_utf8(text.as_bytes()).is_ok());
+            assert_eq!(validate(text.as_bytes()), Ok(()), "{text:?}");
+        }
+    }
+
+    /// Accepts a stream containing Neovim's supported nonstandard encodings.
+    #[test]
+    fn validation_accepts_legacy_sequences() {
+        let input = [
+            b"A".as_slice(),
+            &[0xc0, 0x80],
+            &[0xe0, 0x80, 0xaf],
+            &[0xed, 0xa0, 0x80],
+            &[0xf4, 0x90, 0x80, 0x80],
+            &[0xf8, 0x88, 0x80, 0x80, 0x80],
+            &[0xfd, 0xbf, 0xbf, 0xbf, 0xbf, 0xbf],
+            b"Z",
+        ]
+        .concat();
+        assert!(std::str::from_utf8(&input).is_err());
+        assert_eq!(validate(&input), Ok(()));
+    }
+
+    /// Checks bytes after valid text and NULs instead of accepting only the prefix.
+    #[test]
+    fn validation_rejects_illegal_leads_after_valid_text() {
+        for byte in (0x80..=0xbf).chain([0xfe, 0xff]) {
+            let mut input = "A😀\0".as_bytes().to_vec();
+            input.push(byte);
+            assert_eq!(
+                validate(&input),
+                Err(DecodeError::InvalidLeadingByte { byte })
+            );
+        }
+    }
+
+    /// Reports invalid continuations relative to the failing sequence's lead byte.
+    #[test]
+    fn validation_reports_invalid_continuations() {
+        let prefix = "A😀\0".as_bytes();
+        for (first, width) in [(0xc2, 2), (0xe2, 3), (0xf0, 4), (0xf8, 5), (0xfc, 6)] {
+            for offset in 1..width {
+                for byte in [0, b'A', 0xc2, 0xff] {
+                    let mut input = prefix.to_vec();
+                    input.push(first);
+                    input.resize(prefix.len() + width, 0x80);
+                    input[prefix.len() + offset] = byte;
+                    assert_eq!(
+                        validate(&input),
+                        Err(DecodeError::InvalidContinuationByte { offset, byte })
+                    );
+                }
+            }
+        }
+    }
+
+    /// Rejects incomplete tails without using bytes outside the supplied slice.
+    #[test]
+    fn validation_rejects_truncated_sequences() {
+        let prefix = b"A\0B";
+        for (first, width) in [(0xc2, 2), (0xe2, 3), (0xf0, 4), (0xf8, 5), (0xfc, 6)] {
+            let mut input = prefix.to_vec();
+            input.push(first);
+            input.resize(prefix.len() + width, 0x80);
+            assert_eq!(validate(&input), Ok(()));
+            for available in 1..width {
+                assert_eq!(
+                    validate(&input[..prefix.len() + available]),
+                    Err(DecodeError::IncompleteSequence {
+                        required: width,
+                        available,
+                    })
+                );
+            }
+        }
+    }
+
+    /// Returns the first failure rather than a later invalid leading byte.
+    #[test]
+    fn validation_stops_at_the_first_error() {
+        let input = b"A\xe2\x82B\xff";
+        assert_eq!(
+            validate(input),
+            Err(DecodeError::InvalidContinuationByte {
+                offset: 2,
+                byte: b'B',
+            })
+        );
     }
 }

@@ -1796,31 +1796,6 @@ theend:
   convert_setup(&vimconv, NULL, NULL);
 }
 
-/// @return  true if string "s" is a valid utf-8 string.
-/// When "end" is NULL stop at the first NUL.  Otherwise stop at "end".
-bool utf_valid_string(const char *s, const char *end)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ARG(1)
-{
-  const uint8_t *p = (uint8_t *)s;
-
-  while (end == NULL ? *p != NUL : p < (uint8_t *)end) {
-    int l = utf8len_tab_zero[*p];
-    if (l == 0) {
-      return false;  // invalid lead byte
-    }
-    if (end != NULL && p + l > (uint8_t *)end) {
-      return false;  // incomplete byte sequence
-    }
-    p++;
-    while (--l > 0) {
-      if ((*p++ & 0xc0) != 0x80) {
-        return false;  // invalid trail byte
-      }
-    }
-  }
-  return true;
-}
-
 // If the cursor moves on an trail byte, set the cursor on the lead byte.
 // Thus it moves left if necessary.
 void mb_adjust_cursor(void)
