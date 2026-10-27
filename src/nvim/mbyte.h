@@ -58,6 +58,13 @@ DLLEXPORT CharBoundsOff utf_cp_bounds(const char *base, const char *p_in)
 /// With an explicit end, embedded NUL bytes are included.
 DLLEXPORT bool utf_valid_string(const char *s, const char *end)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(1);
+/// Returns the first cluster's byte length, including combining characters.
+/// NUL occupies zero bytes; malformed first sequences occupy one byte.
+DLLEXPORT int utfc_ptr2len(const char *p)
+  REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT REAL_FATTR_NONNULL_ALL;
+/// Measures at most size bytes; a nonpositive size returns zero without reading p.
+DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
+  REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
 enum {
   kInvalidByteCells = 4,

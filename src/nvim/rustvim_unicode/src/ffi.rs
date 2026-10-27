@@ -13,10 +13,19 @@ use crate::decoding::sequence_len;
 use crate::decoding::validate;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
+use crate::graphemes::Cluster;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
 use crate::indexing::measure_prefix;
+
+// Native option storage remains owned by the C option subsystem.
+unsafe extern "C" {
+    /// Nonzero when Arabic shaping is enabled.
+    static mut p_arshape: c_int;
+    /// Nonzero when the terminal handles bidirectional text.
+    static mut p_tbidi: c_int;
+}
 
 /// Byte distances returned by Neovim's C codepoint-boundary ABI.
 ///
@@ -366,6 +375,82 @@ pub unsafe extern "C" fn utf_valid_string(input: *const c_char, end: *const c_ch
     validate(bytes).is_ok()
 }
 
+/// Measures a native cluster while borrowing one candidate at a time.
+///
+/// # Safety
+///
+/// For a positive `limit`, `input` must be non-null and readable through the
+/// first cluster and its next candidate, a terminating NUL, or `limit` bytes,
+/// whichever is reached first. Candidate reads stop at an invalid continuation.
+/// The bytes must remain immutable. A zero limit does not access the pointer.
+unsafe fn read_cluster_len(input: *const u8, limit: usize, arabic_ligatures: bool) -> c_int {
+    if limit == 0 {
+        return 0;
+    }
+    // SAFETY: A positive limit guarantees the first readable byte.
+    let first = unsafe { *input };
+    let width = sequence_len(first).unwrap_or(1).min(limit);
+    // SAFETY: width is in 1..=6, within the limit, and reads stop at invalid bytes.
+    let initial = unsafe { read_prefix(input, width) };
+    let mut cluster = match Cluster::new(initial, arabic_ligatures) {
+        Ok(Some(cluster)) => cluster,
+        Ok(None) => return 0,
+        Err(_) => return 1,
+    };
+
+    while cluster.len() < limit {
+        let position = cluster.len();
+        // SAFETY: The caller provides the byte following the accepted cluster.
+        let next = unsafe { input.add(position) };
+        // SAFETY: This candidate's first byte is readable under the caller's contract.
+        let byte = unsafe { *next };
+        if byte < 0x80 {
+            break;
+        }
+        let width = sequence_len(byte).unwrap_or(1).min(limit - position);
+        // SAFETY: width is bounded and the caller provides the readable candidate.
+        let candidate = unsafe { read_prefix(next, width) };
+        // SAFETY: The accepted prefix and newly read candidate occupy one allocation.
+        let bytes = unsafe { slice::from_raw_parts(input, position + candidate.len()) };
+        if !cluster.extend(bytes) {
+            break;
+        }
+    }
+    cluster.len() as c_int
+}
+
+/// Returns a bounded cluster length through Neovim's C ABI.
+///
+/// Invalid or incomplete first sequences occupy one byte. NUL and nonpositive
+/// sizes return zero.
+///
+/// # Safety
+///
+/// For a positive `size`, `input` must satisfy read_cluster_len() for that
+/// bound. Native Arabic options must not be modified concurrently. A
+/// nonpositive size accesses neither the input nor the options.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utfc_ptr2len_len(input: *const c_char, size: c_int) -> c_int {
+    if size < 1 {
+        return 0;
+    }
+    // SAFETY: C initializes these options and the caller excludes concurrent writes.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    // SAFETY: The caller supplies the bounded cluster and its candidate lookahead.
+    unsafe { read_cluster_len(input.cast(), size as usize, arabic_ligatures) }
+}
+
+/// Returns the first cluster's byte length in a native NUL-terminated stream.
+///
+/// # Safety
+///
+/// `input` must satisfy utfc_ptr2len_len() with a size of c_int::MAX.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utfc_ptr2len(input: *const c_char) -> c_int {
+    // SAFETY: The caller guarantees the terminated stream and stable options.
+    unsafe { utfc_ptr2len_len(input, c_int::MAX) }
+}
+
 /// Checks the C boundary's lengths, write limits, and terminator behavior.
 #[cfg(test)]
 mod tests {
@@ -374,6 +459,7 @@ mod tests {
     use super::codepoint_bounds;
     use super::mb_utf_index_to_bytes;
     use super::mb_utflen;
+    use super::read_cluster_len;
     use super::utf_byte2len;
     use super::utf_char2bytes;
     use super::utf_char2len;
@@ -777,5 +863,72 @@ mod tests {
             assert!(utf_valid_string(base, base));
             assert!(utf_valid_string(input.as_ptr().add(1).cast(), base));
         }
+    }
+
+    /// Reads only the first byte for NUL, illegal leads, and a one-byte bound.
+    #[test]
+    fn cluster_adapter_respects_single_byte_inputs() {
+        // SAFETY: A zero limit performs no pointer access.
+        assert_eq!(unsafe { read_cluster_len(std::ptr::null(), 0, false) }, 0);
+        for (byte, limit, expected) in [
+            (0_u8, usize::MAX, 0),
+            (0x80, usize::MAX, 1),
+            (0xff, usize::MAX, 1),
+            (b'A', 1, 1),
+        ] {
+            let input = [byte];
+            // SAFETY: Each case requires no bytes beyond this single-byte array.
+            assert_eq!(
+                unsafe { read_cluster_len(input.as_ptr(), limit, false) },
+                expected
+            );
+        }
+    }
+
+    /// Stops before incomplete tails and converts an incomplete first sequence to one byte.
+    #[test]
+    fn cluster_adapter_handles_bounded_prefixes() {
+        for (input, expected) in [
+            (&[0xf0_u8][..], 1),
+            (&[b'e', 0xcc][..], 1),
+            (&[b'e', 0xcc, 0x81][..], 3),
+        ] {
+            // SAFETY: The explicit bound fits each initialized array without a NUL.
+            assert_eq!(
+                unsafe { read_cluster_len(input.as_ptr(), input.len(), false) },
+                expected
+            );
+        }
+    }
+
+    /// Preserves emoji context and applies the supplied Arabic shaping policy.
+    #[test]
+    fn cluster_adapter_uses_safe_grapheme_rules() {
+        for (text, arabic_ligatures, expected) in
+            [("🧑‍🌾!", false, 11), ("لاَ!", false, 2), ("لاَ!", true, 6)]
+        {
+            // SAFETY: The readable ASCII suffix terminates candidate lookup.
+            assert_eq!(
+                unsafe { read_cluster_len(text.as_ptr(), usize::MAX, arabic_ligatures) },
+                expected
+            );
+        }
+        let malformed = [0xd8, 0x80, 0xff, 0];
+        // SAFETY: The final NUL terminates this malformed but readable stream.
+        assert_eq!(
+            unsafe { read_cluster_len(malformed.as_ptr(), usize::MAX, false) },
+            3
+        );
+    }
+
+    /// Advances through all combining marks without rescanning the growing cluster.
+    #[test]
+    fn cluster_adapter_handles_long_clusters() {
+        let input = format!("e{}x", "\u{301}".repeat(4096));
+        // SAFETY: All marks and the terminating ASCII lookahead are readable.
+        assert_eq!(
+            unsafe { read_cluster_len(input.as_ptr(), usize::MAX, false) } as usize,
+            input.len() - 1
+        );
     }
 }

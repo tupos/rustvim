@@ -3,4 +3,5 @@
 pub mod decoding;
 pub mod encoding;
 pub mod ffi;
+pub mod graphemes;
 pub mod indexing;
