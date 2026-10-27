@@ -6,3 +6,4 @@ description = "Safe Unicode operations and Neovim-compatible byte handling"
 
 [dependencies]
 thiserror = { workspace = true }
+unicode-segmentation = { workspace = true }
