@@ -254,7 +254,10 @@ mod tests {
     fn byte_offsets_respect_the_indexed_prefix() {
         let input = "A😀B".as_bytes();
         for limit in 2..=5 {
-            assert_eq!(byte_offset(input, limit, 2, IndexEncoding::Utf32), Ok(limit));
+            assert_eq!(
+                byte_offset(input, limit, 2, IndexEncoding::Utf32),
+                Ok(limit)
+            );
             for index in [2, 3] {
                 assert_eq!(
                     byte_offset(input, limit, index, IndexEncoding::Utf16),

@@ -45,6 +45,7 @@ DLLEXPORT void mb_utflen(const char *s, size_t len, size_t *codepoints, size_t *
   REAL_FATTR_NONNULL_ALL;
 /// Converts a character index; returns -1 when it is out of range.
 /// Uses the same partial-codepoint rule as mb_utflen().
+/// Returned byte offsets never exceed len.
 DLLEXPORT ssize_t mb_utf_index_to_bytes(const char *s, size_t len, size_t index, bool use_utf16_units)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 /// Finds the containing codepoint; malformed bytes have offsets { 0, 1 }.

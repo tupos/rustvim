@@ -14,10 +14,10 @@ const MAX_ENCODED_BYTES: usize = 6;
 pub fn encoded_len(codepoint: i32) -> usize {
     match codepoint {
         ..=0x7f => 1,
-        ..=0x7ff => 2,
-        ..=0xffff => 3,
-        ..=0x1f_ffff => 4,
-        ..=0x3ff_ffff => 5,
+        0x80..=0x7ff => 2,
+        0x800..=0xffff => 3,
+        0x1_0000..=0x1f_ffff => 4,
+        0x20_0000..=0x3ff_ffff => 5,
         _ => 6,
     }
 }
