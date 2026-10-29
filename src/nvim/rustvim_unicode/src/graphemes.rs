@@ -4,6 +4,8 @@
 
 use unicode_segmentation::GraphemeCursor;
 use unicode_segmentation::GraphemeIncomplete;
+/// Unicode data version used by the grapheme scanner.
+pub use unicode_segmentation::UNICODE_VERSION;
 
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
@@ -158,7 +160,7 @@ mod tests {
     /// Covers combining marks, emoji, flags, Indic conjuncts, and Hangul.
     #[test]
     fn standard_clusters_match_known_boundaries() {
-        assert_eq!(unicode_segmentation::UNICODE_VERSION, (17, 0, 0));
+        assert_eq!(unicode_segmentation::UNICODE_VERSION, (18, 0, 0));
         for (text, first) in [
             ("e\u{301}x", "e\u{301}"),
             ("🧑‍🌾!", "🧑‍🌾"),
@@ -175,6 +177,29 @@ mod tests {
                 Ok(first.len()),
                 "{text:?}"
             );
+        }
+    }
+
+    /// Unicode 18 GB9c joins linker-led consonants without a preceding consonant.
+    #[test]
+    fn indic_linkers_join_without_a_preceding_consonant() {
+        for (text, first) in [
+            ("\u{94d}\u{915}x", "\u{94d}\u{915}"),
+            ("\u{94d}\u{93c}\u{915}x", "\u{94d}\u{93c}\u{915}"),
+            ("a\u{94d}\u{915}x", "a\u{94d}\u{915}"),
+            ("\u{93c}\u{915}x", "\u{93c}"),
+        ] {
+            assert_eq!(
+                cluster_len(text.as_bytes(), false),
+                Ok(first.len()),
+                "{text:?}"
+            );
+        }
+
+        let input = "\u{94d}\u{915}".as_bytes();
+        let linker_len = "\u{94d}".len();
+        for limit in linker_len..input.len() {
+            assert_eq!(cluster_len(&input[..limit], false), Ok(linker_len));
         }
     }
 

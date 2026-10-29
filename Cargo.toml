@@ -18,7 +18,11 @@ tracing-subscriber = {
   default-features = false,
   features = ["registry"],
 }
-unicode-segmentation = "=1.13.3"
+# Unicode 18 support is not yet published on crates.io.
+unicode-segmentation = {
+  git = "https://github.com/unicode-rs/unicode-segmentation",
+  rev = "afe6c8e63f627b09b0cb26801fc9c934d06e41d6",
+}
 
 [profile.release-debinfo]
 inherits = "release"

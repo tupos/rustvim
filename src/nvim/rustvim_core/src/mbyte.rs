@@ -6,6 +6,10 @@ use std::ffi::CStr;
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
 #[link(name = "nvim")]
 unsafe extern "C" {
+    /// Returns the process-lifetime native Unicode version string.
+    #[cfg(test)]
+    fn utf8proc_unicode_version() -> *const libc::c_char;
+
     #[link_name = "utf_ptr2cells"]
     fn utf_ptr2cells_ffi(p_in: *const libc::c_char) -> libc::c_int;
 
@@ -67,12 +71,26 @@ pub(crate) fn first_cluster(text: &[u8]) -> Option<TextCluster> {
     })
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
-    use super::first_cluster;
+    use std::ffi::CStr;
+
+    use super::utf8proc_unicode_version;
+
+    /// Detects Unicode table mismatches when either native or Rust dependencies change.
+    #[test]
+    fn native_unicode_version_matches_rust_graphemes() {
+        // SAFETY: utf8proc returns an immutable process-lifetime NUL-terminated string.
+        let native = unsafe { CStr::from_ptr(utf8proc_unicode_version()) }
+            .to_str()
+            .expect("the native Unicode version is ASCII");
+        let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
+        assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
 
     /// A combining mark at the slice boundary must not trigger a lookahead read.
     #[test]
+    #[cfg(unix)]
     fn bounded_cluster_stops_before_an_inaccessible_page() {
         // SAFETY: sysconf reads the process's fixed page size.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
@@ -104,7 +122,7 @@ mod tests {
         let text =
             unsafe { std::slice::from_raw_parts_mut(mapping.cast::<u8>().add(page_size - 3), 3) };
         text.copy_from_slice(b"e\xcc\x81");
-        let cluster = first_cluster(text).unwrap();
+        let cluster = super::first_cluster(text).unwrap();
         // SAFETY: The borrowed bytes are no longer used; release both mapped pages.
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);
         assert_eq!(
