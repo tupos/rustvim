@@ -486,16 +486,16 @@ int utf_char2cells(int c)
   return 1;
 }
 
-/// Exposes bounded cluster values to Rust without copying source text.
-size_t rustvim_cluster_info(const char *text, int size, int *value, int *cells, bool *first_compose)
+/// Supplies the native width policy and Unicode facts to the Rust cluster scanner.
+CharDisplayInfo rustvim_codepoint_properties(int c)
+  FUNC_ATTR_PURE
 {
-  assert(size > 0);
-  StrCharInfo ci = utf_ptr2StrCharInfo_len(text, size);
-  ClusterInfo cli = utf_ClusterInfo_len(ci, &size);
-  *value = ci.chr.value;
-  *cells = cli.cells;
-  *first_compose = cli.first_compose;
-  return (size_t)(cli.next.ptr - text);
+  const utf8proc_property_t *prop = utf8proc_get_property(c);
+  return (CharDisplayInfo){
+    .cells = basechar_cells_impl((CharInfo){ .value = c }),
+    .emoji_like = prop_is_emojilike(prop),
+    .spacing_mark = prop->boundclass == UTF8PROC_BOUNDCLASS_SPACINGMARK,
+  };
 }
 
 /// Exposes cluster width and screen-character encoding to the native tests.

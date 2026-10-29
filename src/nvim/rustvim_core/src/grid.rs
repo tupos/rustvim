@@ -414,7 +414,7 @@ struct WindowLineScrollRequest {
 
 /// Includes final NUL. MAX_MCO is no longer used, but at least 4*(MAX_MCO+1)+1=29
 /// ensures we can fit all composed chars which did fit before.
-static MAX_SCHAR_SIZE: usize = 32;
+pub(crate) const MAX_SCHAR_SIZE: usize = 32;
 
 static NULL_TERMINATOR: u8 = b'\0';
 
@@ -1830,17 +1830,18 @@ impl TextGlyph {
     /// Prepares a decoded cluster without repeating its width or boundary lookup.
     fn from_cluster(
         text: &[u8],
-        cluster: mbyte::TextCluster,
+        cluster: mbyte::ClusterInfo,
         max_cells: usize,
         tab_cells: usize,
         glyph_map: &mut GlyphMapping,
     ) -> Option<Self> {
-        if max_cells == 0 || cluster.value < 0 {
+        let first = cluster.first.ok()?;
+        if max_cells == 0 {
             return None;
         }
         let bytes_consumed = cluster.len;
 
-        if cluster.value == i32::from(b'\t') {
+        if first.value == u32::from(b'\t') {
             if tab_cells == 0 {
                 return None;
             }
@@ -2069,16 +2070,17 @@ impl LineState {
                 break;
             };
             let mut mbyte_cells = cluster.cells as i32;
-            let mut schar = if mbyte_cells > 2 || cluster.value < 0x20 {
-                mbyte_cells = 1;
-                schar_from_char(0xFFFD)
-            } else {
-                TextGlyph::screen_character(
-                    &text[offset..offset + cluster.len],
-                    cluster.first_compose,
-                    &mut lock_glyph_mapping(),
-                )
-            };
+            let mut schar =
+                if mbyte_cells > 2 || cluster.first.map_or(true, |first| first.value < 0x20) {
+                    mbyte_cells = 1;
+                    schar_from_char(0xFFFD)
+                } else {
+                    TextGlyph::screen_character(
+                        &text[offset..offset + cluster.len],
+                        cluster.first_compose,
+                        &mut lock_glyph_mapping(),
+                    )
+                };
 
             if col + mbyte_cells > self.max_col {
                 // Only 1 cell left, but character requires 2 cells:
@@ -4664,11 +4666,22 @@ mod tests {
         let text = b"e\xcc\x81\xfd";
         let cluster = mbyte::first_cluster(text).unwrap();
         assert_eq!(
-            (cluster.value, cluster.len, cluster.cells),
-            (i32::from(b'e'), 3, 1)
+            (
+                cluster.first.map(|first| first.value),
+                cluster.len,
+                cluster.cells
+            ),
+            (Ok(u32::from(b'e')), 3, 1)
         );
         let invalid = mbyte::first_cluster(&text[cluster.len..]).unwrap();
-        assert_eq!((invalid.value, invalid.len, invalid.cells), (-1, 1, 4));
+        assert_eq!(
+            invalid.first,
+            Err(DecodeError::IncompleteSequence {
+                required: 6,
+                available: 1,
+            })
+        );
+        assert_eq!((invalid.len, invalid.cells), (1, 4));
         assert!(mbyte::first_cluster(b"\0").is_none());
     }
 

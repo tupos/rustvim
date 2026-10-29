@@ -1,94 +1,40 @@
 // vim: sw=4
+//! Renderer access to shared Unicode decoding and the native display policy.
 
-use std::ffi::CStr;
+mod ffi;
 
+pub use ffi::utf_ptr2cells;
+use rustvim_unicode::clusters;
+pub(crate) use rustvim_unicode::clusters::ClusterInfo;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
-#[link(name = "nvim")]
-unsafe extern "C" {
-    /// Returns the process-lifetime native Unicode version string.
-    #[cfg(test)]
-    fn utf8proc_unicode_version() -> *const libc::c_char;
 
-    #[link_name = "utf_ptr2cells"]
-    fn utf_ptr2cells_ffi(p_in: *const libc::c_char) -> libc::c_int;
-
-    /// Copies primitive results from the editor's bounded cluster decoder.
-    fn rustvim_cluster_info(
-        text: *const libc::c_char,
-        size: libc::c_int,
-        value: *mut libc::c_int,
-        cells: *mut libc::c_int,
-        first_compose: *mut bool,
-    ) -> usize;
-}
-
-pub fn utf_ptr2cells(p_in: &CStr) -> libc::c_int {
-    // SAFETY: CStr guarantees a non-null pointer to a readable,
-    // NUL-terminated byte sequence for the duration of this call.
-    unsafe { utf_ptr2cells_ffi(p_in.as_ptr()) }
-}
-
-/// Decoded source metadata shared by grid, column, and virtual-text rendering.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct TextCluster {
-    /// First decoded value; negative identifies a malformed byte.
-    pub(crate) value: i32,
-    /// Source bytes consumed by this complete bounded cluster.
-    pub(crate) len: usize,
-    /// Display cells occupied under the current editor options.
-    pub(crate) cells: usize,
-    /// A leading space is needed to display this cluster independently.
-    pub(crate) first_compose: bool,
-}
-
-/// Decodes the first cluster, stopping at empty input or a leading NUL.
-pub(crate) fn first_cluster(text: &[u8]) -> Option<TextCluster> {
+/// Decodes renderer metadata using the current native options and width policy.
+pub(crate) fn first_cluster(text: &[u8]) -> Option<ClusterInfo> {
     if text.first().is_none_or(|&byte| byte == 0) {
         return None;
     }
-    let size = text.len().min(libc::c_int::MAX as usize) as libc::c_int;
-    let mut value = 0;
-    let mut cells = 0;
-    let mut first_compose = false;
-    // SAFETY: The bounded decoder reads only size bytes and writes these local outputs.
-    let len = unsafe {
-        rustvim_cluster_info(
-            text.as_ptr().cast(),
-            size,
-            &mut value,
-            &mut cells,
-            &mut first_compose,
-        )
-    };
-    assert!(len > 0 && len <= size as usize);
-    assert!(cells > 0);
-    Some(TextCluster {
-        value,
-        len,
-        cells: cells as usize,
-        first_compose,
-    })
+    let options = ffi::display_options(crate::grid::MAX_SCHAR_SIZE - 1);
+    clusters::first_cluster(text, options, ffi::codepoint_properties)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::CStr;
+    use rustvim_unicode::decoding::DecodeError;
 
-    use super::utf8proc_unicode_version;
+    use super::ffi;
 
     /// Detects Unicode table mismatches when either native or Rust dependencies change.
     #[test]
     fn native_unicode_version_matches_rust_graphemes() {
-        // SAFETY: utf8proc returns an immutable process-lifetime NUL-terminated string.
-        let native = unsafe { CStr::from_ptr(utf8proc_unicode_version()) }
+        let native = ffi::unicode_version()
             .to_str()
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
     }
 
-    /// A combining mark at the slice boundary must not trigger a lookahead read.
+    /// Bounded valid, malformed, and truncated inputs never read a following page.
     #[test]
     #[cfg(unix)]
     fn bounded_cluster_stops_before_an_inaccessible_page() {
@@ -118,16 +64,45 @@ mod tests {
             }
             panic!("failed to protect the lookahead page");
         }
-        // SAFETY: These three bytes are writable and end immediately before the protected page.
-        let text =
-            unsafe { std::slice::from_raw_parts_mut(mapping.cast::<u8>().add(page_size - 3), 3) };
-        text.copy_from_slice(b"e\xcc\x81");
-        let cluster = super::first_cluster(text).unwrap();
-        // SAFETY: The borrowed bytes are no longer used; release both mapped pages.
+        for (input, first, len, cells) in [
+            (b"e\xcc\x81".as_slice(), Ok(u32::from(b'e')), 3, 1),
+            (
+                b"\xa9",
+                Err(DecodeError::InvalidLeadingByte { byte: 0xa9 }),
+                1,
+                4,
+            ),
+            (
+                b"\xf0",
+                Err(DecodeError::IncompleteSequence {
+                    required: 4,
+                    available: 1,
+                }),
+                1,
+                4,
+            ),
+            (b"e\xcc", Ok(u32::from(b'e')), 1, 1),
+        ] {
+            // SAFETY: This writable slice ends exactly at the protected page.
+            let text = unsafe {
+                std::slice::from_raw_parts_mut(
+                    mapping.cast::<u8>().add(page_size - input.len()),
+                    input.len(),
+                )
+            };
+            text.copy_from_slice(input);
+            let cluster = super::first_cluster(text).unwrap();
+            assert_eq!(
+                (
+                    cluster.first.map(|decoded| decoded.value),
+                    cluster.len,
+                    cluster.cells
+                ),
+                (first, len, cells),
+                "{input:x?}"
+            );
+        }
+        // SAFETY: No borrowed input remains in use; release both mapped pages.
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);
-        assert_eq!(
-            (cluster.value, cluster.len, cluster.cells),
-            (i32::from(b'e'), 3, 1)
-        );
     }
 }

@@ -405,6 +405,39 @@ describe('multibyte rendering', function()
     ]])
   end)
 
+  it('virtual text uses current emoji and cell-width settings', function()
+    command('set emoji ambiwidth=single')
+    local namespace = api.nvim_create_namespace('cluster-width-policy')
+    api.nvim_buf_set_extmark(0, namespace, 0, 0, {
+      virt_text = { { '¡❤️ｶﾞทำ界!' } },
+      virt_text_pos = 'overlay',
+    })
+
+    local function expect_cells(expected)
+      screen:expect(function()
+        local actual = {}
+        for column = 1, #expected do
+          actual[column] = screen._grids[1].rows[1][column].text
+        end
+        eq(expected, actual)
+      end)
+    end
+
+    expect_cells({ '¡', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    command('set noemoji')
+    expect_cells({ '¡', '❤️', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    command('set ambiwidth=double')
+    expect_cells({ '¡', '', '❤️', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    command('set emoji')
+    expect_cells({ '¡', '', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    fn.setcellwidths({ { 0xa1, 0xa1, 1 }, { 0x754c, 0x754c, 1 } })
+    expect_cells({ '¡', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '!', ' ' })
+  end)
+
   it('renders a line ending in an invalid multibyte sequence', function()
     -- U+0603 (grapheme class Prepend) followed by 0xFD, which announces a
     -- 6-byte sequence but is the last byte of the file. The cluster walk

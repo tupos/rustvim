@@ -172,3 +172,39 @@ pub extern "C" fn schar_get_ascii(sc: VimSCharT) -> libc::c_char {
 pub extern "C" fn schar_from_char(c: libc::c_int) -> VimSCharT {
     super::super::schar_from_char(c)
 }
+
+/// Checks that the native test helper preserves its first-value markers.
+#[cfg(test)]
+mod tests {
+    use super::VimSCharT;
+
+    unsafe extern "C" {
+        /// Returns the screen character and writes its first value and width.
+        ///
+        /// # Safety
+        /// buf must be readable through its NUL terminator. Both output
+        /// pointers must be writable and disjoint from each other and buf.
+        fn unittest_schar_from_cluster(
+            buf: *const libc::c_char,
+            firstc: *mut libc::c_int,
+            cells: *mut libc::c_int,
+        ) -> VimSCharT;
+    }
+
+    /// Empty input and invalid sequences preserve their native first-value markers.
+    #[test]
+    fn cluster_adapter_preserves_native_error_markers() {
+        for (input, expected) in [
+            (c"", 0),
+            (c"\x80\x80", i32::MIN + 0x2080),
+            (c"\xff", -1),
+            (c"\xe2", -1),
+        ] {
+            let mut first = 123;
+            let mut cells = 0;
+            // SAFETY: Each input is terminated and both outputs are writable locals.
+            let glyph = unsafe { unittest_schar_from_cluster(input.as_ptr(), &mut first, &mut cells) };
+            assert_eq!((glyph, first), (0, expected));
+        }
+    }
+}

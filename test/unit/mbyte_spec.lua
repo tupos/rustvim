@@ -25,6 +25,34 @@ describe('mbyte', function()
 
   before_each(function() end)
 
+  describe('rustvim_codepoint_properties', function()
+    itp('returns native emoji and spacing-mark flags', function()
+      for _, case in ipairs({
+        { 0x61, false, false },
+        { 0x301, false, false },
+        { 0x2764, true, false },
+        { 0x1f1e6, true, false },
+        { 0xe33, false, true },
+        { 0x93e, false, true },
+        { 0xff9e, false, false },
+      }) do
+        local display = lib.rustvim_codepoint_properties(case[1])
+        eq({ case[2], case[3] }, { display.emoji_like, display.spacing_mark })
+      end
+    end)
+
+    itp('retains native display widths', function()
+      for _, value in ipairs({
+        0, 0x09, 0x61, 0x80, 0xe9, 0x301, 0x93e, 0xe33, 0x2764, 0x754c, 0xff76, 0x1f1e6,
+      }) do
+        local text = ffi.new('char[7]')
+        lib.utf_char2bytes(value, text)
+        local display = lib.rustvim_codepoint_properties(value)
+        eq(lib.ptr2cells(text), display.cells)
+      end
+    end)
+  end)
+
   itp('utf_ptr2char', function()
     -- For strings with length 1 the first byte is returned.
     for c = 0, 255 do
