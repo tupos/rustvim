@@ -1,0 +1,395 @@
+//! Safe bounded cluster metadata under Neovim's display rules.
+
+#![forbid(unsafe_code)]
+
+use crate::decoding::DecodeError;
+use crate::decoding::DecodedCodepoint;
+use crate::decoding::decode;
+use crate::graphemes::grapheme_character;
+use crate::graphemes::is_boundary;
+
+/// Editor settings needed to measure one display cluster.
+///
+/// Character widths and Unicode properties are supplied separately so this
+/// implementation does not access editor globals or own a second Unicode table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DisplayOptions {
+    /// Join adjacent Arabic lam and alef when shaping is active without bidi.
+    pub arabic_ligatures: bool,
+    /// Allow an emoji variation selector to promote a single-cell base.
+    pub emoji: bool,
+    /// Stored glyph bytes, excluding its NUL terminator but including any space.
+    ///
+    /// This only gates spacing-mark width promotion. It never truncates input.
+    pub glyph_capacity: usize,
+}
+
+/// Width and character facts supplied by the editor's current display policy.
+///
+/// The provider must use the same Unicode version as the grapheme scanner.
+/// These facts let the editor retain its width overrides and printable settings
+/// while the Unicode crate owns decoding, cluster boundaries, and width promotion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CodepointProperties {
+    /// Positive display width of this value, including any escape representation.
+    pub cells: usize,
+    /// Whether this value is extended pictographic or a regional indicator.
+    pub emoji_like: bool,
+    /// Whether this value has the Grapheme_Cluster_Break property SpacingMark.
+    pub spacing_mark: bool,
+}
+
+/// Metadata for the first bounded display cluster.
+///
+/// An invalid first sequence remains a one-byte base with a four-cell escape
+/// width. Its error is retained rather than encoded as a negative codepoint.
+/// Valid combining marks may still follow it, as in Neovim's native decoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ClusterInfo {
+    /// First decoded value and source width, or the original decoding error.
+    pub first: Result<DecodedCodepoint, DecodeError>,
+    /// Total source bytes consumed, including all accepted combining characters.
+    pub len: usize,
+    /// Display cells occupied under the supplied policy and options.
+    pub cells: usize,
+    /// Whether a space must precede this cluster when it is stored for display.
+    pub first_compose: bool,
+}
+
+/// Measures the first display cluster without reading beyond the input slice.
+///
+/// Empty input and a leading NUL return None. Malformed following sequences
+/// end the cluster and remain unconsumed. This intentionally differs from the
+/// legacy length API, which can use malformed trailing bytes as codepoint values.
+///
+/// The property provider returns display facts for a decoded value. It must
+/// honor the same editor settings as options, including the emoji setting.
+/// The scanner allocates no buffers and accesses no editor globals directly.
+pub fn first_cluster(
+    input: &[u8],
+    options: DisplayOptions,
+    properties: impl Fn(u32) -> CodepointProperties,
+) -> Option<ClusterInfo> {
+    if input.first().is_none_or(|&byte| byte == 0) {
+        return None;
+    }
+
+    let first = decode(input);
+    let base = first.unwrap_or(DecodedCodepoint {
+        value: 0xfffd,
+        len: 1,
+    });
+    let mut cells = 4;
+    let mut first_compose = false;
+    let mut check_emoji = false;
+    if first.is_ok() {
+        let display = properties(base.value);
+        cells = display.cells;
+        first_compose =
+            base.value >= 0x80 && !is_boundary(b" ", 1, grapheme_character(base.value), |_| 0xfffd);
+        check_emoji = cells == 1 && options.emoji && display.emoji_like;
+    }
+
+    let mut previous = base.value;
+    let mut len = base.len;
+    let mut utf8_len = grapheme_character(base.value).len_utf8();
+    while input.get(len).is_some_and(|&byte| byte >= 0x80) {
+        let Ok(next) = decode(&input[len..]) else {
+            break;
+        };
+        let character = grapheme_character(next.value);
+        let arabic_pair = options.arabic_ligatures
+            && previous == 0x0644
+            && matches!(next.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
+        if is_boundary(&input[..len], utf8_len, character, |_| 0xfffd) && !arabic_pair {
+            break;
+        }
+
+        len += next.len;
+        utf8_len += character.len_utf8();
+        if check_emoji {
+            if next.value == 0xfe0f {
+                cells = 2;
+            }
+            check_emoji = false;
+        }
+        if cells == 1
+            && base.len != 1
+            && len
+                < options
+                    .glyph_capacity
+                    .saturating_sub(usize::from(first_compose))
+            && ((next.value & !1) == 0xff9e || properties(next.value).spacing_mark)
+        {
+            cells = 2;
+        }
+        previous = next.value;
+    }
+
+    Some(ClusterInfo {
+        first,
+        len,
+        cells,
+        first_compose,
+    })
+}
+
+/// Checks native display fixtures independently of editor globals and FFI.
+#[cfg(test)]
+mod tests {
+    use super::CodepointProperties;
+    use super::DisplayOptions;
+    use super::first_cluster;
+    use crate::decoding::DecodeError;
+    use crate::decoding::DecodedCodepoint;
+
+    /// Native screen glyph storage includes one final NUL byte.
+    const GLYPH_STORAGE_SIZE: usize = 32;
+
+    /// Native default settings with Arabic shaping and emoji width enabled.
+    const OPTIONS: DisplayOptions = DisplayOptions {
+        arabic_ligatures: true,
+        emoji: true,
+        glyph_capacity: GLYPH_STORAGE_SIZE - 1,
+    };
+
+    /// Supplies only the character facts used by these native compatibility fixtures.
+    ///
+    /// This is fixture data, not a replacement Unicode property implementation.
+    fn properties(value: u32) -> CodepointProperties {
+        CodepointProperties {
+            cells: match value {
+                0..=0x1f | 0x7f => 2,
+                0x80..=0x9f => 4,
+                0x4e00..=0x9fff | 0x1f1e6..=0x1f1ff | 0x1f600 => 2,
+                _ => 1,
+            },
+            emoji_like: matches!(value, 0x2764 | 0x1f1e6..=0x1f1ff | 0x1f600),
+            spacing_mark: matches!(value, 0x903 | 0x93e | 0xe33),
+        }
+    }
+
+    /// Empty input and a leading NUL must not query display properties.
+    #[test]
+    fn empty_input_and_nul_have_no_cluster() {
+        for input in [b"".as_slice(), b"\0later"] {
+            assert_eq!(
+                first_cluster(input, OPTIONS, |_| panic!("no character is present")),
+                None
+            );
+        }
+    }
+
+    /// Matches bounded C results for combining marks, spacing marks, emoji, and Indic.
+    #[test]
+    fn metadata_matches_native_fixtures() {
+        for (text, len, cells, first_compose) in [
+            ("a", 1, 1, false),
+            ("a\0\u{301}", 1, 1, false),
+            ("\r\n", 1, 2, false),
+            ("\t", 1, 2, false),
+            ("\u{80}", 2, 4, false),
+            ("e\u{301}x", 3, 1, false),
+            ("\u{301}a", 2, 1, true),
+            ("漢x", 3, 2, false),
+            ("काx", 6, 2, false),
+            ("ทำx", 6, 2, false),
+            ("ำx", 3, 1, true),
+            ("ｶﾞx", 6, 2, false),
+            ("ﾊﾟx", 6, 2, false),
+            ("❤\u{fe0f}x", 6, 2, false),
+            ("🇦🇽🇦", 8, 2, false),
+            ("\u{94d}\u{915}x", 6, 1, true),
+            ("\u{94d}\u{93c}\u{915}x", 9, 1, true),
+        ] {
+            let cluster = first_cluster(text.as_bytes(), OPTIONS, properties).unwrap();
+            let first = text.chars().next().unwrap();
+            assert_eq!(
+                cluster.first,
+                Ok(DecodedCodepoint {
+                    value: u32::from(first),
+                    len: first.len_utf8(),
+                }),
+                "{text:?}"
+            );
+            assert_eq!(
+                (cluster.len, cluster.cells, cluster.first_compose),
+                (len, cells, first_compose),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// Preserves supplied ambiguous-width overrides and printable escape widths.
+    #[test]
+    fn supplied_widths_are_preserved() {
+        for cells in [1, 2, 4, 6] {
+            let cluster = first_cluster("é\u{301}".as_bytes(), OPTIONS, |value| {
+                let mut display = properties(value);
+                if value == 0xe9 {
+                    display.cells = cells;
+                }
+                display
+            })
+            .unwrap();
+            assert_eq!((cluster.len, cluster.cells), (4, cells));
+        }
+    }
+
+    /// Unlike legacy length fallback, display scanning leaves malformed tails alone.
+    #[test]
+    fn malformed_tails_end_the_current_cluster() {
+        for (input, expected) in [
+            (b"\xd8\x80\xff".as_slice(), 2),
+            (b"e\xcc\x81\xfd", 3),
+            (b"e\xe2A", 1),
+        ] {
+            let cluster = first_cluster(input, OPTIONS, properties).unwrap();
+            assert_eq!(cluster.len, expected);
+            assert!(cluster.first.is_ok());
+        }
+    }
+
+    /// Preserves the first decoding error while accepting valid following marks.
+    #[test]
+    fn malformed_first_byte_keeps_its_error_and_combining_marks() {
+        for (input, error) in [
+            (
+                b"\xa9\xcc\x81".as_slice(),
+                DecodeError::InvalidLeadingByte { byte: 0xa9 },
+            ),
+            (
+                b"\xe2\xcc\x81",
+                DecodeError::InvalidContinuationByte {
+                    offset: 1,
+                    byte: 0xcc,
+                },
+            ),
+        ] {
+            let cluster = first_cluster(input, OPTIONS, properties).unwrap();
+            assert_eq!(cluster.first, Err(error));
+            assert_eq!(
+                (cluster.len, cluster.cells, cluster.first_compose),
+                (3, 4, false)
+            );
+        }
+    }
+
+    /// An invalid copyright byte must not acquire extended-pictographic context.
+    #[test]
+    fn malformed_first_byte_has_other_grapheme_properties() {
+        let input = b"\xa9\xe2\x80\x8d\xf0\x9f\x98\x80";
+        let cluster = first_cluster(input, OPTIONS, properties).unwrap();
+        assert_eq!(
+            cluster.first,
+            Err(DecodeError::InvalidLeadingByte { byte: 0xa9 })
+        );
+        assert_eq!((cluster.len, cluster.cells), (4, 4));
+    }
+
+    /// Every truncated slice stays bounded, including an incomplete first sequence.
+    #[test]
+    fn bounded_prefixes_do_not_consume_partial_sequences() {
+        let input = "e\u{301}x".as_bytes();
+        for (limit, expected) in [(1, 1), (2, 1), (3, 3), (4, 3)] {
+            let cluster = first_cluster(&input[..limit], OPTIONS, properties).unwrap();
+            assert_eq!(cluster.len, expected);
+        }
+        let input = "😀".as_bytes();
+        for available in 1..input.len() {
+            let cluster = first_cluster(&input[..available], OPTIONS, properties).unwrap();
+            assert_eq!(
+                cluster.first,
+                Err(DecodeError::IncompleteSequence {
+                    required: 4,
+                    available,
+                })
+            );
+            assert_eq!((cluster.len, cluster.cells), (1, 4));
+        }
+    }
+
+    /// VS16 promotes only an emoji base and only as its first joined codepoint.
+    #[test]
+    fn emoji_width_uses_the_first_joined_codepoint_and_setting() {
+        for (text, emoji, expected) in [
+            ("❤\u{fe0f}", true, 2),
+            ("❤\u{301}\u{fe0f}", true, 1),
+            ("❤\u{fe0f}", false, 1),
+            ("❤\u{fe0e}", true, 1),
+            ("a\u{fe0f}", true, 1),
+            ("😀\u{fe0f}", true, 2),
+        ] {
+            let options = DisplayOptions { emoji, ..OPTIONS };
+            let cluster = first_cluster(text.as_bytes(), options, properties).unwrap();
+            assert_eq!(cluster.len, text.len());
+            assert_eq!(cluster.cells, expected, "{text:?}, emoji={emoji}");
+        }
+    }
+
+    /// ASCII source bases stay single-width, while legacy multibyte bases may widen.
+    #[test]
+    fn spacing_mark_promotion_uses_the_original_base_width() {
+        let ascii = first_cluster("a\u{93e}".as_bytes(), OPTIONS, properties).unwrap();
+        assert_eq!((ascii.len, ascii.cells), (4, 1));
+        let legacy = first_cluster(b"\xc1\xa1\xe0\xa4\xbe", OPTIONS, properties).unwrap();
+        assert_eq!(
+            legacy.first,
+            Ok(DecodedCodepoint {
+                value: u32::from(b'a'),
+                len: 2,
+            })
+        );
+        assert_eq!((legacy.len, legacy.cells), (5, 2));
+    }
+
+    /// Storage limits affect promotion but never truncate cluster consumption.
+    #[test]
+    fn spacing_marks_respect_glyph_storage_and_leading_space() {
+        for (base, marks, expected) in [
+            ("क", 12, 2),
+            ("क", 13, 1),
+            ("\u{93e}", 11, 2),
+            ("\u{93e}", 12, 1),
+        ] {
+            let text = format!("{base}{}\u{93e}", "\u{301}".repeat(marks));
+            let cluster = first_cluster(text.as_bytes(), OPTIONS, properties).unwrap();
+            assert_eq!(cluster.len, text.len());
+            assert_eq!(cluster.cells, expected, "{text:?}");
+        }
+
+        let options = DisplayOptions {
+            glyph_capacity: 0,
+            ..OPTIONS
+        };
+        let cluster = first_cluster("\u{93e}\u{93e}".as_bytes(), options, properties).unwrap();
+        assert_eq!(
+            (cluster.len, cluster.cells, cluster.first_compose),
+            (6, 1, true)
+        );
+    }
+
+    /// Applies the same adjacent lam-alef shaping exception as native cluster scanning.
+    #[test]
+    fn arabic_ligatures_obey_the_supplied_setting() {
+        for alef in ['\u{622}', '\u{623}', '\u{625}', '\u{627}'] {
+            let text = format!("ل{alef}\u{64e}x");
+            for (arabic_ligatures, expected) in [(true, 6), (false, 2)] {
+                let options = DisplayOptions {
+                    arabic_ligatures,
+                    ..OPTIONS
+                };
+                let cluster = first_cluster(text.as_bytes(), options, properties).unwrap();
+                assert_eq!((cluster.len, cluster.cells), (expected, 1));
+            }
+        }
+    }
+
+    /// Screen storage capacity does not impose a limit on accepted combining marks.
+    #[test]
+    fn long_clusters_are_fully_consumed() {
+        let text = format!("e{}x", "\u{301}".repeat(4096));
+        let cluster = first_cluster(text.as_bytes(), OPTIONS, properties).unwrap();
+        assert_eq!((cluster.len, cluster.cells), (text.len() - 1, 1));
+    }
+}

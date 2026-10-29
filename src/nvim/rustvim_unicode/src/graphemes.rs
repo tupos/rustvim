@@ -96,7 +96,7 @@ impl Cluster {
         let arabic_pair = self.arabic_ligatures
             && self.previous.value == 0x0644
             && matches!(next.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
-        if is_boundary(&input[..self.len], self.utf8_len, character) && !arabic_pair {
+        if is_boundary(&input[..self.len], self.utf8_len, character, u32::from) && !arabic_pair {
             return false;
         }
         self.len += next.len;
@@ -107,7 +107,7 @@ impl Cluster {
 }
 
 /// Maps legacy values to scalar values with matching grapheme properties.
-fn grapheme_character(value: u32) -> char {
+pub(crate) fn grapheme_character(value: u32) -> char {
     char::from_u32(value).unwrap_or('\u{fffd}')
 }
 
@@ -116,11 +116,19 @@ fn grapheme_character(value: u32) -> char {
 /// `prefix` is nonempty and contains accepted raw bytes. `utf8_len` is their length
 /// after canonical encoding. Earlier chunks are decoded only when the Unicode
 /// cursor requests context for emoji, regional indicators, or Indic conjuncts.
-fn is_boundary(prefix: &[u8], utf8_len: usize, next: char) -> bool {
+/// `invalid_value` selects byte fallback for legacy lengths or U+FFFD for display.
+pub(crate) fn is_boundary(
+    prefix: &[u8],
+    utf8_len: usize,
+    next: char,
+    invalid_value: impl Fn(u8) -> u32,
+) -> bool {
     let previous = codepoint_bounds(prefix, prefix.len() - 1)
         .expect("the accepted prefix contains a previous byte");
-    let previous_value = decode(&prefix[previous.start..])
-        .map_or(u32::from(prefix[previous.start]), |decoded| decoded.value);
+    let previous_value = decode(&prefix[previous.start..]).map_or_else(
+        |_| invalid_value(prefix[previous.start]),
+        |decoded| decoded.value,
+    );
     let mut bytes = [0; 8];
     let before_len = grapheme_character(previous_value)
         .encode_utf8(&mut bytes)
@@ -138,8 +146,10 @@ fn is_boundary(prefix: &[u8], utf8_len: usize, next: char) -> bool {
             Err(GraphemeIncomplete::PreContext(end)) => {
                 let bounds = codepoint_bounds(&prefix[..context_end], context_end - 1)
                     .expect("requested context contains an earlier byte");
-                let value = decode(&prefix[bounds.start..context_end])
-                    .map_or(u32::from(prefix[bounds.start]), |decoded| decoded.value);
+                let value = decode(&prefix[bounds.start..context_end]).map_or_else(
+                    |_| invalid_value(prefix[bounds.start]),
+                    |decoded| decoded.value,
+                );
                 let mut context_bytes = [0; 4];
                 let context = grapheme_character(value).encode_utf8(&mut context_bytes);
                 cursor.provide_context(context, end - context.len());
