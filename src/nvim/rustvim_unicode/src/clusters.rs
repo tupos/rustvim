@@ -74,6 +74,24 @@ pub fn first_cluster(
         return None;
     }
 
+    cluster_info(input, options, properties)
+}
+
+/// Measures one counted cluster, treating a leading NUL as an ordinary codepoint.
+///
+/// Empty input returns None. A NUL consumes one byte, takes its width from the
+/// supplied display policy, and does not join following combining marks.
+/// This is the counted-input counterpart to first_cluster(), which stops at NUL.
+/// The same malformed-input and width rules apply to both entry points.
+pub fn cluster_info(
+    input: &[u8],
+    options: DisplayOptions,
+    properties: impl Fn(u32) -> CodepointProperties,
+) -> Option<ClusterInfo> {
+    if input.is_empty() {
+        return None;
+    }
+
     let first = decode(input);
     let base = first.unwrap_or(DecodedCodepoint {
         value: 0xfffd,
@@ -139,6 +157,7 @@ pub fn first_cluster(
 mod tests {
     use super::CodepointProperties;
     use super::DisplayOptions;
+    use super::cluster_info;
     use super::first_cluster;
     use crate::decoding::DecodeError;
     use crate::decoding::DecodedCodepoint;
@@ -178,6 +197,36 @@ mod tests {
                 None
             );
         }
+    }
+
+    /// Counted strings consume NUL while renderer strings stop before it.
+    #[test]
+    fn counted_nuls_have_a_byte_length_and_display_width() {
+        assert_eq!(cluster_info(b"", OPTIONS, properties), None);
+        for input in [b"\0a".as_slice(), b"\0\xcc\x81"] {
+            let cluster = cluster_info(input, OPTIONS, properties).unwrap();
+            assert_eq!(cluster.first, Ok(DecodedCodepoint { value: 0, len: 1 }));
+            assert_eq!(
+                (cluster.len, cluster.cells, cluster.first_compose),
+                (1, 2, false)
+            );
+            assert_eq!(first_cluster(input, OPTIONS, properties), None);
+        }
+    }
+
+    /// Counted NUL escape widths follow the same supplied policy as other values.
+    #[test]
+    fn counted_nul_width_is_supplied_by_the_caller() {
+        let cluster = cluster_info(b"\0", OPTIONS, |value| {
+            assert_eq!(value, 0);
+            CodepointProperties {
+                cells: 4,
+                emoji_like: false,
+                spacing_mark: false,
+            }
+        })
+        .unwrap();
+        assert_eq!((cluster.len, cluster.cells), (1, 4));
     }
 
     /// Matches bounded C results for combining marks, spacing marks, emoji, and Indic.

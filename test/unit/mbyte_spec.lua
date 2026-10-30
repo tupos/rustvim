@@ -53,6 +53,56 @@ describe('mbyte', function()
     end)
   end)
 
+  describe('utf_ClusterInfo_len', function()
+    local function scan(text, first_value, first_len, limit)
+      local input = to_cstr(text)
+      local current = ffi.new('StrCharInfo')
+      current.ptr = input
+      current.chr.value = first_value
+      current.chr.len = first_len
+      local remaining = ffi.new('int[1]', limit or #text)
+      local cluster = lib.utf_ClusterInfo_len(current, remaining)
+      return {
+        tonumber(cluster.next.ptr - ffi.cast('const char *', input)),
+        remaining[0],
+        cluster.next.chr.value,
+        cluster.next.chr.len,
+        cluster.cells,
+        cluster.first_compose,
+      }
+    end
+
+    itp('returns the next character and remaining byte count', function()
+      -- Results: consumed bytes, remaining bytes, next value/length, cells, leading space.
+      eq({ 3, 1, 0x78, 1, 1, false }, scan('éx', 0x65, 1))
+      eq({ 3, 0, -1, 1, 1, false }, scan('é', 0x65, 1))
+      eq({ 1, 4, 0x1f600, 4, 1, false }, scan('a😀', 0x61, 1))
+      eq({ 4, 1, 0x78, 1, 2, false }, scan('😀x', 0x1f600, 4))
+    end)
+
+    itp('counts NUL bytes using the current escape width', function()
+      local escape_width = lib.dy_escape_width
+      eq({ 1, 1, 0x61, 1, escape_width, false }, scan('\0a', 0, 1))
+      eq(escape_width + 2, lib.mb_string2cells_len(to_cstr('a\0b'), 3))
+    end)
+
+    itp('keeps partial next sequences unconsumed', function()
+      eq({ 1, 1, -1, 1, 1, false }, scan('éx', 0x65, 1, 2))
+      eq({ 1, 1, -1, 1, 1, false }, scan('a😀', 0x61, 1, 2))
+      eq(5, lib.mb_string2cells_len(to_cstr('é'), 2))
+    end)
+
+    itp('preserves native markers without reading beyond the bound', function()
+      eq({ 1, 2, -2147483648 + 0x2080, 1, 1, false }, scan('e\x80\x80', 0x65, 1))
+      eq({ 1, 1, -1, 1, 1, false }, scan('e\x80\x80', 0x65, 1, 2))
+    end)
+
+    itp('preserves leading composing and malformed bases', function()
+      eq({ 2, 1, 0x78, 1, 1, true }, scan('́x', 0x301, 2))
+      eq({ 3, 1, 0x78, 1, 4, false }, scan('\xff́x', -1, 1))
+    end)
+  end)
+
   itp('utf_ptr2char', function()
     -- For strings with length 1 the first byte is returned.
     for c = 0, 255 do

@@ -67,6 +67,11 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Measures one counted cluster, including embedded NULs, and updates size.
+/// cur describes the first character; size must include its positive length.
+DLLEXPORT ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
+  REAL_FATTR_NONNULL_ARG(2);
+
 enum {
   kInvalidByteCells = 4,
 };
@@ -220,28 +225,6 @@ static inline ClusterInfo utf_ClusterInfo(StrCharInfo cur)
   }
   int scratch = INT_MAX;
   return utf_ClusterInfo_impl(cur, &scratch);
-}
-
-static inline ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_ALWAYS_INLINE
-{
-  *size -= cur.chr.len;
-  uint8_t *nextptr = (uint8_t *)(cur.ptr + cur.chr.len);
-  int nextval = (*size == 0) ? -1 : *nextptr;
-
-  // handle ASCII and EOS case inline
-  if (EXPECT(nextval < 0x80, true)) {
-    return (ClusterInfo) {
-      .next = (StrCharInfo){
-        .ptr = (const char *)nextptr,
-        .chr = (CharInfo){ .value = nextval, .len = 1 },
-      },
-      .cells = basechar_cells_impl(cur.chr),
-      .first_compose = utf_iscomposing_first(cur.chr.value),
-    };
-  }
-
-  return utf_ClusterInfo_impl(cur, size);
 }
 
 /// Return number of display cells occupied by ASCII byte "b".
