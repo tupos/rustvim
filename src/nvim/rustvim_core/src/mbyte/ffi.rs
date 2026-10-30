@@ -2,11 +2,13 @@
 
 use std::ffi::CStr;
 
+use rustvim_unicode::clusters::ClusterScanner;
 use rustvim_unicode::clusters::CodepointProperties;
 use rustvim_unicode::clusters::DisplayOptions;
 use rustvim_unicode::clusters::cluster_info;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
+use rustvim_unicode::decoding::sequence_len;
 
 /// C ABI of CharDisplayInfo from mbyte_defs.h.
 ///
@@ -183,11 +185,102 @@ pub unsafe extern "C" fn utf_cluster_info_len(
     }
 }
 
-/// Checks representation conversion and the bounded C entry point.
+/// Borrows one character through its first invalid continuation or NUL.
+///
+/// # Safety
+///
+/// input must be non-null and readable through the indicated sequence or its
+/// first invalid continuation, whichever comes first. An illegal leading byte
+/// needs one lookahead byte for C's error marker. The bytes must be in one
+/// allocation and remain immutable and readable for the returned lifetime.
+unsafe fn read_character<'a>(input: *const libc::c_char) -> &'a [u8] {
+    let input = input.cast::<u8>();
+    // SAFETY: The caller guarantees a readable first byte.
+    let first = unsafe { *input };
+    let width = sequence_len(first).unwrap_or(2);
+    let mut len = 1;
+    for index in 1..width {
+        // SAFETY: Each requested continuation is readable; a NUL or other
+        // invalid continuation stops the loop before another byte is requested.
+        let byte = unsafe { *input.add(index) };
+        len = index + 1;
+        if byte & 0xc0 != 0x80 {
+            break;
+        }
+    }
+    // SAFETY: Every byte in this immutable prefix has just been established as readable.
+    unsafe { std::slice::from_raw_parts(input, len) }
+}
+
+/// Scans a C cluster using only its source bytes and necessary lookahead.
+///
+/// A leading NUL leaves the source position unchanged and returns its escape
+/// width, matching the native unbounded API.
+///
+/// # Safety
+///
+/// current.ptr must be non-null and readable through the current cluster and
+/// its next character, or through the first NUL. Malformed sequences must be
+/// readable through their first invalid continuation; an illegal leading byte
+/// needs one lookahead byte for C's error marker. These bytes must share one
+/// allocation, fit in a Rust slice, and remain immutable. current.chr must
+/// describe the first sequence. Native settings used for this input must be
+/// initialized and must not change concurrently.
+#[unsafe(export_name = "utf_ClusterInfo")]
+pub unsafe extern "C" fn utf_cluster_info(current: NativeStrCharInfo) -> NativeClusterInfo {
+    // SAFETY: The caller supplies a non-null readable first byte.
+    if unsafe { *current.ptr } == 0 {
+        return NativeClusterInfo {
+            next: current,
+            cells: libc::c_int::try_from(codepoint_properties(0).cells)
+                .expect("native display widths fit in a C int"),
+            first_compose: false,
+        };
+    }
+    let first_len =
+        usize::try_from(current.chr.len).expect("the first character has a positive length");
+    assert!(first_len > 0);
+    // SAFETY: The decoded character supplied by C establishes this readable prefix.
+    let initial = unsafe { std::slice::from_raw_parts(current.ptr.cast::<u8>(), first_len) };
+    let mut scanner = ClusterScanner::new(
+        initial,
+        display_options(crate::grid::MAX_SCHAR_SIZE - 1),
+        codepoint_properties,
+    )
+    .expect("the source contains a first byte");
+    loop {
+        let position = scanner.info().len;
+        // SAFETY: The accepted prefix is within this allocation, and the caller
+        // supplies the next candidate through its decoder lookahead.
+        let next_ptr = unsafe { current.ptr.add(position) };
+        // SAFETY: Candidate readability and immutable lifetime follow from the caller's contract.
+        let candidate = unsafe { read_character(next_ptr) };
+        // SAFETY: The accepted prefix and the newly read candidate are adjacent
+        // immutable bytes in the same allocation.
+        let readable = unsafe {
+            std::slice::from_raw_parts(current.ptr.cast::<u8>(), position + candidate.len())
+        };
+        if !scanner.extend(readable, codepoint_properties) {
+            let cluster = scanner.info();
+            return NativeClusterInfo {
+                next: NativeStrCharInfo {
+                    ptr: next_ptr,
+                    chr: NativeCharInfo::from_bytes(candidate),
+                },
+                cells: libc::c_int::try_from(cluster.cells)
+                    .expect("native display widths fit in a C int"),
+                first_compose: cluster.first_compose,
+            };
+        }
+    }
+}
+
+/// Checks representation conversion and the C cluster entry points.
 #[cfg(test)]
 mod tests {
     use super::NativeCharInfo;
     use super::NativeStrCharInfo;
+    use super::utf_cluster_info;
     use super::utf_cluster_info_len;
 
     /// Next-character results preserve lengths, NUL, truncation, and native error markers.
@@ -208,10 +301,10 @@ mod tests {
         }
     }
 
-    /// An illegal next byte at the bound must not read its continuation lookahead.
+    /// Both APIs stop after the cluster and required lookahead, including at NUL.
     #[test]
     #[cfg(unix)]
-    fn bounded_c_scan_does_not_read_the_next_page() {
+    fn c_cluster_scans_do_not_read_the_next_page() {
         // SAFETY: sysconf reads the process's fixed page size.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         assert!(page_size > 0);
@@ -253,6 +346,35 @@ mod tests {
         assert_eq!(result.next.ptr, current.ptr.wrapping_add(1));
         assert_eq!((result.next.chr.value, result.next.chr.len), (-1, 1));
         assert_eq!((result.cells, result.first_compose), (1, false));
+        for (input, consumed, next_value, cells) in [
+            (b"ax".as_slice(), 1, i32::from(b'x'), 1),
+            (b"a\xe2\0", 1, -1, 1),
+            (b"a\x80\x80", 1, i32::MIN + 0x2080, 1),
+            (b"\xe2\0", 1, 0, 4),
+            (b"\0", 0, 0, 2),
+        ] {
+            // SAFETY: The writable bytes end exactly at the protected page.
+            let text = unsafe {
+                std::slice::from_raw_parts_mut(
+                    mapping.cast::<u8>().add(page_size - input.len()),
+                    input.len(),
+                )
+            };
+            text.copy_from_slice(input);
+            let current = NativeStrCharInfo {
+                ptr: text.as_ptr().cast(),
+                chr: NativeCharInfo::from_bytes(input),
+            };
+            // SAFETY: The current cluster and its decoder lookahead fit these bytes.
+            // No suffix beyond the next character is required; native settings stay stable.
+            let result = unsafe { utf_cluster_info(current) };
+            assert_eq!(result.next.ptr, current.ptr.wrapping_add(consumed));
+            assert_eq!(
+                (result.next.chr.value, result.next.chr.len),
+                (next_value, 1)
+            );
+            assert_eq!((result.cells, result.first_compose), (cells, false));
+        }
         // SAFETY: No borrowed input is used after releasing the complete mapping.
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);
     }

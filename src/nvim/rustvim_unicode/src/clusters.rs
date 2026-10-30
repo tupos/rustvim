@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::ptr;
+
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
@@ -88,73 +90,140 @@ pub fn cluster_info(
     options: DisplayOptions,
     properties: impl Fn(u32) -> CodepointProperties,
 ) -> Option<ClusterInfo> {
-    if input.is_empty() {
-        return None;
+    let mut scanner = ClusterScanner::new(input, options, &properties)?;
+    while scanner.extend(input, &properties) {}
+    Some(scanner.info())
+}
+
+/// Resumes cluster measurement as the caller exposes more of one immutable source.
+///
+/// Borrowing the accepted prefix preserves Unicode context without copying or
+/// allocating a buffer. The caller can expose one candidate at a time, allowing
+/// C adapters to establish readable bytes before passing slices to safe Rust.
+#[derive(Debug)]
+pub struct ClusterScanner<'a> {
+    /// Accepted source bytes, retained for contextual Unicode boundary rules.
+    prefix: &'a [u8],
+    /// Decoding and display metadata for the accepted prefix.
+    info: ClusterInfo,
+    /// Last accepted value, including the replacement value for an invalid base.
+    previous: u32,
+    /// Accepted length after canonical encoding for the Unicode cursor.
+    utf8_len: usize,
+    /// Settings captured for the complete scan.
+    options: DisplayOptions,
+    /// Whether the first joined codepoint may promote an emoji base.
+    check_emoji: bool,
+}
+
+impl<'a> ClusterScanner<'a> {
+    /// Starts a counted cluster, returning None for empty input.
+    ///
+    /// The first sequence is decoded once. An invalid or incomplete first
+    /// sequence becomes a one-byte error base and is not retried. A leading
+    /// NUL is an ordinary codepoint, as it is for cluster_info().
+    pub fn new(
+        input: &'a [u8],
+        options: DisplayOptions,
+        properties: impl Fn(u32) -> CodepointProperties,
+    ) -> Option<Self> {
+        if input.is_empty() {
+            return None;
+        }
+        let first = decode(input);
+        let base = first.unwrap_or(DecodedCodepoint {
+            value: 0xfffd,
+            len: 1,
+        });
+        let mut cells = 4;
+        let mut first_compose = false;
+        let mut check_emoji = false;
+        if first.is_ok() {
+            let display = properties(base.value);
+            cells = display.cells;
+            first_compose = base.value >= 0x80
+                && !is_boundary(b" ", 1, grapheme_character(base.value), |_| 0xfffd);
+            check_emoji = cells == 1 && options.emoji && display.emoji_like;
+        }
+        Some(Self {
+            prefix: &input[..base.len],
+            info: ClusterInfo {
+                first,
+                len: base.len,
+                cells,
+                first_compose,
+            },
+            previous: base.value,
+            utf8_len: grapheme_character(base.value).len_utf8(),
+            options,
+            check_emoji,
+        })
     }
 
-    let first = decode(input);
-    let base = first.unwrap_or(DecodedCodepoint {
-        value: 0xfffd,
-        len: 1,
-    });
-    let mut cells = 4;
-    let mut first_compose = false;
-    let mut check_emoji = false;
-    if first.is_ok() {
-        let display = properties(base.value);
-        cells = display.cells;
-        first_compose =
-            base.value >= 0x80 && !is_boundary(b" ", 1, grapheme_character(base.value), |_| 0xfffd);
-        check_emoji = cells == 1 && options.emoji && display.emoji_like;
-    }
-
-    let mut previous = base.value;
-    let mut len = base.len;
-    let mut utf8_len = grapheme_character(base.value).len_utf8();
-    while input.get(len).is_some_and(|&byte| byte >= 0x80) {
-        let Ok(next) = decode(&input[len..]) else {
-            break;
+    /// Includes the next complete candidate when it belongs to this cluster.
+    ///
+    /// Supply an enlarged view of the same immutable source and the same
+    /// property policy. Missing, incomplete, unrelated, or nonjoining candidates
+    /// return false without changing the accepted prefix.
+    pub fn extend(
+        &mut self,
+        input: &'a [u8],
+        properties: impl Fn(u32) -> CodepointProperties,
+    ) -> bool {
+        if !ptr::eq(self.prefix.as_ptr(), input.as_ptr()) {
+            return false;
+        }
+        let Some(&byte) = input.get(self.info.len) else {
+            return false;
+        };
+        if byte < 0x80 {
+            return false;
+        }
+        let Ok(next) = decode(&input[self.info.len..]) else {
+            return false;
         };
         let character = grapheme_character(next.value);
-        let arabic_pair = options.arabic_ligatures
-            && previous == 0x0644
+        let arabic_pair = self.options.arabic_ligatures
+            && self.previous == 0x0644
             && matches!(next.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
-        if is_boundary(&input[..len], utf8_len, character, |_| 0xfffd) && !arabic_pair {
-            break;
+        if is_boundary(self.prefix, self.utf8_len, character, |_| 0xfffd) && !arabic_pair {
+            return false;
         }
 
-        len += next.len;
-        utf8_len += character.len_utf8();
-        if check_emoji {
+        self.info.len += next.len;
+        self.utf8_len += character.len_utf8();
+        if self.check_emoji {
             if next.value == 0xfe0f {
-                cells = 2;
+                self.info.cells = 2;
             }
-            check_emoji = false;
+            self.check_emoji = false;
         }
-        if cells == 1
-            && base.len != 1
-            && len
-                < options
+        if self.info.cells == 1
+            && self.info.first.is_ok_and(|first| first.len != 1)
+            && self.info.len
+                < self
+                    .options
                     .glyph_capacity
-                    .saturating_sub(usize::from(first_compose))
+                    .saturating_sub(usize::from(self.info.first_compose))
             && ((next.value & !1) == 0xff9e || properties(next.value).spacing_mark)
         {
-            cells = 2;
+            self.info.cells = 2;
         }
-        previous = next.value;
+        self.previous = next.value;
+        self.prefix = &input[..self.info.len];
+        true
     }
 
-    Some(ClusterInfo {
-        first,
-        len,
-        cells,
-        first_compose,
-    })
+    /// Returns owned metadata for the currently accepted cluster.
+    pub fn info(&self) -> ClusterInfo {
+        self.info
+    }
 }
 
 /// Checks native display fixtures independently of editor globals and FFI.
 #[cfg(test)]
 mod tests {
+    use super::ClusterScanner;
     use super::CodepointProperties;
     use super::DisplayOptions;
     use super::cluster_info;
@@ -227,6 +296,55 @@ mod tests {
         })
         .unwrap();
         assert_eq!((cluster.len, cluster.cells), (1, 4));
+    }
+
+    /// Partial emoji candidates can be retried without losing the joining context.
+    #[test]
+    fn incremental_candidates_preserve_emoji_context() {
+        let input = "😀\u{200d}😀x".as_bytes();
+        let mut scanner = ClusterScanner::new(&input[..4], OPTIONS, properties).unwrap();
+        let initial = scanner.info();
+        assert!(!scanner.extend(&input[..5], properties));
+        assert_eq!(scanner.info(), initial);
+        assert!(scanner.extend(&input[..7], properties));
+        assert!(scanner.extend(&input[..11], properties));
+        assert!(!scanner.extend(input, properties));
+        assert_eq!(
+            scanner.info(),
+            first_cluster(input, OPTIONS, properties).unwrap()
+        );
+    }
+
+    /// Byte-by-byte views preserve shaping, variation-selector, and Indic rules.
+    #[test]
+    fn incremental_views_match_complete_slices() {
+        for text in ["❤\u{fe0f}x", "क्‍षx", "\u{94d}\u{915}x", "لاَx", "ｶﾞx"] {
+            let input = text.as_bytes();
+            let first_len = text.chars().next().unwrap().len_utf8();
+            let mut scanner =
+                ClusterScanner::new(&input[..first_len], OPTIONS, properties).unwrap();
+            for end in first_len..=input.len() {
+                while scanner.extend(&input[..end], properties) {}
+            }
+            assert_eq!(
+                scanner.info(),
+                first_cluster(input, OPTIONS, properties).unwrap(),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// An unrelated buffer cannot replace the scanner's borrowed Unicode context.
+    #[test]
+    fn incremental_views_keep_the_original_source() {
+        let input = "e\u{301}x".as_bytes();
+        let other = input.to_vec();
+        let mut scanner = ClusterScanner::new(&input[..1], OPTIONS, properties).unwrap();
+        let initial = scanner.info();
+        assert!(!scanner.extend(&other, properties));
+        assert_eq!(scanner.info(), initial);
+        assert!(scanner.extend(input, properties));
+        assert_eq!(scanner.info().len, 3);
     }
 
     /// Matches bounded C results for combining marks, spacing marks, emoji, and Indic.

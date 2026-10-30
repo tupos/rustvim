@@ -53,6 +53,57 @@ describe('mbyte', function()
     end)
   end)
 
+  describe('utf_ClusterInfo', function()
+    local function scan(text, first_value, first_len)
+      local input = to_cstr(text)
+      local current = ffi.new('StrCharInfo')
+      current.ptr = input
+      current.chr.value = first_value
+      current.chr.len = first_len
+      local cluster = lib.utf_ClusterInfo(current)
+      return {
+        tonumber(cluster.next.ptr - ffi.cast('const char *', input)),
+        cluster.next.chr.value,
+        cluster.next.chr.len,
+        cluster.cells,
+        cluster.first_compose,
+      }
+    end
+
+    itp('returns the next character, including a terminating NUL', function()
+      -- Results: consumed bytes, next value/length, cells, leading space.
+      eq({ 3, 0x78, 1, 1, false }, scan('éx', 0x65, 1))
+      eq({ 3, 0, 1, 1, false }, scan('é', 0x65, 1))
+      eq({ 1, 0x1f600, 4, 1, false }, scan('a😀', 0x61, 1))
+      eq({ 4, 0x78, 1, 2, false }, scan('😀x', 0x1f600, 4))
+    end)
+
+    itp('leaves a leading NUL unchanged', function()
+      eq({ 0, 0, 1, lib.dy_escape_width, false }, scan('', 0, 1))
+      eq({ 0, 0, 1, lib.dy_escape_width, false }, scan('\0ignored', 0, 1))
+      eq({ 2, 0x78, 1, lib.dy_escape_width, false }, scan('\xc0\x80x', 0, 2))
+    end)
+
+    itp('preserves malformed lookahead and native markers', function()
+      eq({ 1, -2147483648 + 0x2080, 1, 1, false }, scan('e\x80\x80', 0x65, 1))
+      eq({ 1, -1, 1, 1, false }, scan('e\xfd', 0x65, 1))
+      eq({ 1, 0, 1, 4, false }, scan('\xe2', -1, 1))
+    end)
+
+    itp('preserves leading marks and malformed bases', function()
+      eq({ 2, 0x78, 1, 1, true }, scan('́x', 0x301, 2))
+      eq({ 3, 0x78, 1, 4, false }, scan('\xff́x', -1, 1))
+    end)
+
+    itp('retains the ASCII width conventions of its callers', function()
+      local tab = to_cstr('\t')
+      eq({ 1, 0, 1, lib.dy_escape_width, false }, scan('\t', 0x09, 1))
+      eq(lib.dy_escape_width, lib.ptr2cells(tab))
+      eq(1, lib.utf_ptr2cells(tab))
+      eq(1, lib.mb_string2cells(tab))
+    end)
+  end)
+
   describe('utf_ClusterInfo_len', function()
     local function scan(text, first_value, first_len, limit)
       local input = to_cstr(text)

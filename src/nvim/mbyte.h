@@ -67,6 +67,9 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Measures one cluster and returns its next decoded character.
+/// A leading NUL leaves cur unchanged and reports its escape width.
+DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;
 /// Measures one counted cluster, including embedded NULs, and updates size.
 /// cur describes the first character; size must include its positive length.
 DLLEXPORT ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
@@ -192,39 +195,6 @@ static inline bool utf_iscomposing_first(int c)
   FUNC_ATTR_PURE
 {
   return c >= 128 && !utf8proc_grapheme_break(' ', c);
-}
-
-/// Return information about the cluster width next character.
-/// Composing and combining characters are considered a part of the current character.
-///
-/// @param[in] cur  Information about the current character in the string.
-static inline ClusterInfo utf_ClusterInfo(StrCharInfo cur)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_ALWAYS_INLINE FUNC_ATTR_PURE
-{
-  // most of the time time caller should already have checked for NUL, so
-  // this will be inlined to nothing. But always be NUL safe.
-  if (EXPECT(*cur.ptr == NUL, false)) {
-    return (ClusterInfo) {
-      .next = cur,
-      .cells = dy_escape_width,
-      .first_compose = false,
-    };
-  }
-
-  uint8_t *next = (uint8_t *)(cur.ptr + cur.chr.len);
-  // handle ASCII case inline
-  if (EXPECT(*next < 0x80U, true)) {
-    return (ClusterInfo) {
-      .next = (StrCharInfo){
-        .ptr = (char *)next,
-        .chr = (CharInfo){ .value = *next, .len = 1 },
-      },
-      .cells = basechar_cells_impl(cur.chr),
-      .first_compose = utf_iscomposing_first(cur.chr.value),
-    };
-  }
-  int scratch = INT_MAX;
-  return utf_ClusterInfo_impl(cur, &scratch);
 }
 
 /// Return number of display cells occupied by ASCII byte "b".
