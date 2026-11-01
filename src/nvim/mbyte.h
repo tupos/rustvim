@@ -75,6 +75,17 @@ DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;
 DLLEXPORT ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
   REAL_FATTR_NONNULL_ARG(2);
 
+/// Measures one cluster, including ASCII escape widths and a leading NUL.
+DLLEXPORT int ptr2cells(const char *p);
+/// Measures one cluster; every raw ASCII byte occupies one cell.
+DLLEXPORT int utf_ptr2cells(const char *p) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+/// Measures display cells up to NUL, using escape widths for unprintable text.
+DLLEXPORT int mb_string2cells(const char *str) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+/// Measures the signed-int conversion of size bytes, including embedded NULs.
+/// A nonpositive converted count returns zero.
+DLLEXPORT int mb_string2cells_len(const char *str, size_t size)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(1);
+
 enum {
   kInvalidByteCells = 4,
 };

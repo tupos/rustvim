@@ -95,6 +95,37 @@ pub fn cluster_info(
     Some(scanner.info())
 }
 
+/// Measures every byte in a counted string, including embedded NULs.
+///
+/// Each cluster keeps its supplied display width. Malformed bases occupy
+/// four cells, and ASCII controls use their escape widths.
+pub fn string_cells(
+    mut input: &[u8],
+    options: DisplayOptions,
+    properties: impl Fn(u32) -> CodepointProperties,
+) -> usize {
+    let mut cells = 0;
+    while let Some(cluster) = cluster_info(input, options, &properties) {
+        cells += cluster.cells;
+        input = &input[cluster.len..];
+    }
+    cells
+}
+
+/// Measures a string up to its first raw NUL byte, including escape widths.
+pub fn string_cells_until_nul(
+    mut input: &[u8],
+    options: DisplayOptions,
+    properties: impl Fn(u32) -> CodepointProperties,
+) -> usize {
+    let mut cells = 0;
+    while let Some(cluster) = first_cluster(input, options, &properties) {
+        cells += cluster.cells;
+        input = &input[cluster.len..];
+    }
+    cells
+}
+
 /// Resumes cluster measurement as the caller exposes more of one immutable source.
 ///
 /// Borrowing the accepted prefix preserves Unicode context without copying or
@@ -228,6 +259,8 @@ mod tests {
     use super::DisplayOptions;
     use super::cluster_info;
     use super::first_cluster;
+    use super::string_cells;
+    use super::string_cells_until_nul;
     use crate::decoding::DecodeError;
     use crate::decoding::DecodedCodepoint;
 
@@ -296,6 +329,97 @@ mod tests {
         })
         .unwrap();
         assert_eq!((cluster.len, cluster.cells), (1, 4));
+    }
+
+    /// Counted and terminated widths differ in how they handle a raw NUL.
+    #[test]
+    fn string_widths_preserve_control_and_error_conventions() {
+        for (input, counted, terminated) in [
+            (b"".as_slice(), 0, 0),
+            (b"a\0b", 4, 1),
+            (b"\0\0", 4, 0),
+            (b"\t", 2, 2),
+            (b"\r\n", 4, 4),
+            (b"\xff", 4, 4),
+            (b"\xe2\x82", 8, 8),
+            (b"e\xcc", 5, 5),
+            (b"\xff\xcc\x81x", 5, 5),
+            (b"\xc0\x80x", 3, 3),
+            (b"\xc0\x89", 2, 2),
+        ] {
+            assert_eq!(
+                string_cells(input, OPTIONS, properties),
+                counted,
+                "{input:x?}"
+            );
+            assert_eq!(
+                string_cells_until_nul(input, OPTIONS, properties),
+                terminated,
+                "{input:x?}"
+            );
+        }
+    }
+
+    /// Summation preserves combining, emoji, Indic, and Arabic cluster context.
+    #[test]
+    fn string_widths_measure_complete_clusters() {
+        for (text, cells) in [
+            ("e\u{301}漢", 3),
+            ("❤\u{fe0f}x", 3),
+            ("😀\u{200d}😀x", 3),
+            ("🇦🇽🇦", 4),
+            ("काx", 3),
+            ("ｶﾞx", 3),
+            ("سلام", 3),
+        ] {
+            assert_eq!(string_cells(text.as_bytes(), OPTIONS, properties), cells);
+            assert_eq!(
+                string_cells_until_nul(text.as_bytes(), OPTIONS, properties),
+                cells
+            );
+        }
+        let options = DisplayOptions {
+            arabic_ligatures: false,
+            ..OPTIONS
+        };
+        assert_eq!(string_cells("سلام".as_bytes(), options, properties), 4);
+    }
+
+    /// Whole-string measurement honors the caller's codepoint-width policy.
+    #[test]
+    fn string_widths_use_supplied_widths() {
+        for width in [1, 2, 4, 6] {
+            let policy = |value| {
+                let mut display = properties(value);
+                if value == 0xe9 {
+                    display.cells = width;
+                }
+                display
+            };
+            let input = "é\u{301}é".as_bytes();
+            assert_eq!(string_cells(input, OPTIONS, policy), width * 2);
+            assert_eq!(string_cells_until_nul(input, OPTIONS, policy), width * 2);
+        }
+    }
+
+    /// Empty input and a terminated suffix never query absent character properties.
+    #[test]
+    fn string_widths_stop_before_absent_input() {
+        assert_eq!(
+            string_cells(b"", OPTIONS, |_| panic!("empty input has no properties")),
+            0
+        );
+        assert_eq!(
+            string_cells_until_nul(b"\0\xff", OPTIONS, |_| panic!("NUL ends the string")),
+            0
+        );
+        assert_eq!(
+            string_cells_until_nul(b"a\0\xff", OPTIONS, |value| {
+                assert_eq!(value, u32::from(b'a'));
+                properties(value)
+            }),
+            1
+        );
     }
 
     /// Partial emoji candidates can be retried without losing the joining context.

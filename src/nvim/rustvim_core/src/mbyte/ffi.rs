@@ -36,10 +36,6 @@ unsafe extern "C" {
     /// Returns display facts without decoding or reading a text buffer.
     fn rustvim_codepoint_properties(value: libc::c_int) -> NativeCodepointProperties;
 
-    /// Returns the native cluster width, treating ASCII as one cell.
-    #[link_name = "utf_ptr2cells"]
-    fn utf_ptr2cells_ffi(text: *const libc::c_char) -> libc::c_int;
-
     /// Returns the process-lifetime native Unicode version string.
     #[cfg(test)]
     fn utf8proc_unicode_version() -> *const libc::c_char;
@@ -70,12 +66,6 @@ pub(super) fn codepoint_properties(value: u32) -> CodepointProperties {
         emoji_like: native.emoji_like,
         spacing_mark: native.spacing_mark,
     }
-}
-
-/// Returns the native cluster width, treating every ASCII byte as one cell.
-pub fn utf_ptr2cells(text: &CStr) -> i32 {
-    // SAFETY: CStr retains readable input through its NUL terminator for this call.
-    unsafe { utf_ptr2cells_ffi(text.as_ptr()) }
 }
 
 /// Borrows the native library's immutable Unicode-version string.
@@ -275,13 +265,95 @@ pub unsafe extern "C" fn utf_cluster_info(current: NativeStrCharInfo) -> NativeC
     }
 }
 
-/// Checks representation conversion and the C cluster entry points.
+/// Measures one C cluster, preserving escape widths and leading-NUL behavior.
+///
+/// # Safety
+///
+/// text must satisfy the readable, immutable prefix and native-setting
+/// requirements of utf_cluster_info(). No terminator beyond that prefix is needed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ptr2cells(text: *const libc::c_char) -> libc::c_int {
+    // SAFETY: The caller supplies the first sequence and required decoder lookahead.
+    let first = unsafe { read_character(text) };
+    let current = NativeStrCharInfo {
+        ptr: text,
+        chr: NativeCharInfo::from_bytes(first),
+    };
+    // SAFETY: The decoded first character and remaining prefix meet the scanner contract.
+    unsafe { utf_cluster_info(current) }.cells
+}
+
+/// Measures one C cluster, treating every raw ASCII byte as one cell.
+///
+/// # Safety
+///
+/// text must have a readable first byte. Non-ASCII input must also satisfy
+/// ptr2cells() requirements for the cluster, lookahead, and native settings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_ptr2cells(text: *const libc::c_char) -> libc::c_int {
+    // SAFETY: The caller guarantees a readable first byte.
+    if unsafe { *text.cast::<u8>() } < 0x80 {
+        return 1;
+    }
+    // SAFETY: The caller guarantees the full non-ASCII cluster prefix.
+    unsafe { ptr2cells(text) }
+}
+
+/// Measures display cells up to the first NUL, including unprintable escapes.
+/// Widths above the C return range are capped at INT_MAX.
+///
+/// # Safety
+///
+/// text must be non-null and immutable through a NUL terminator in one
+/// allocation that fits in a Rust slice. Queried native settings must be
+/// initialized and must not change concurrently.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_string2cells(text: *const libc::c_char) -> libc::c_int {
+    // SAFETY: The caller retains an immutable, readable NUL-terminated string.
+    let input = unsafe { CStr::from_ptr(text) }.to_bytes();
+    let cells = rustvim_unicode::clusters::string_cells_until_nul(
+        input,
+        display_options(crate::grid::MAX_SCHAR_SIZE - 1),
+        codepoint_properties,
+    );
+    libc::c_int::try_from(cells).unwrap_or(libc::c_int::MAX)
+}
+
+/// Measures a C byte range with escape widths, including embedded NULs.
+///
+/// The size_t-to-int conversion stays at this boundary to preserve the native
+/// count behavior. Widths above the C return range are capped at INT_MAX.
+///
+/// # Safety
+///
+/// text must be non-null and immutable for the positive signed-int conversion
+/// of size bytes in one allocation. Queried native settings must be initialized
+/// and must not change concurrently.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_string2cells_len(
+    text: *const libc::c_char,
+    size: libc::size_t,
+) -> libc::c_int {
+    let count = (size as libc::c_int).max(0) as usize;
+    if count == 0 {
+        return 0;
+    }
+    // SAFETY: The caller retains exactly this readable, immutable counted prefix.
+    let input = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), count) };
+    libc::c_int::try_from(super::string_cells(input)).unwrap_or(libc::c_int::MAX)
+}
+
+/// Checks representation conversion and the C cluster and width entry points.
 #[cfg(test)]
 mod tests {
     use super::NativeCharInfo;
     use super::NativeStrCharInfo;
+    use super::mb_string2cells;
+    use super::mb_string2cells_len;
+    use super::ptr2cells;
     use super::utf_cluster_info;
     use super::utf_cluster_info_len;
+    use super::utf_ptr2cells;
 
     /// Next-character results preserve lengths, NUL, truncation, and native error markers.
     #[test]
@@ -301,10 +373,10 @@ mod tests {
         }
     }
 
-    /// Both APIs stop after the cluster and required lookahead, including at NUL.
+    /// Cluster and width APIs stop after their required bytes, including at NUL.
     #[test]
     #[cfg(unix)]
-    fn c_cluster_scans_do_not_read_the_next_page() {
+    fn c_cluster_and_width_scans_do_not_read_the_next_page() {
         // SAFETY: sysconf reads the process's fixed page size.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         assert!(page_size > 0);
@@ -346,12 +418,12 @@ mod tests {
         assert_eq!(result.next.ptr, current.ptr.wrapping_add(1));
         assert_eq!((result.next.chr.value, result.next.chr.len), (-1, 1));
         assert_eq!((result.cells, result.first_compose), (1, false));
-        for (input, consumed, next_value, cells) in [
-            (b"ax".as_slice(), 1, i32::from(b'x'), 1),
-            (b"a\xe2\0", 1, -1, 1),
-            (b"a\x80\x80", 1, i32::MIN + 0x2080, 1),
-            (b"\xe2\0", 1, 0, 4),
-            (b"\0", 0, 0, 2),
+        for (input, consumed, next_value, cells, counted_cells, terminated_cells) in [
+            (b"ax".as_slice(), 1, i32::from(b'x'), 1, 2, None),
+            (b"a\xe2\0", 1, -1, 1, 7, Some(5)),
+            (b"a\x80\x80", 1, i32::MIN + 0x2080, 1, 9, None),
+            (b"\xe2\0", 1, 0, 4, 6, Some(4)),
+            (b"\0", 0, 0, 2, 2, Some(0)),
         ] {
             // SAFETY: The writable bytes end exactly at the protected page.
             let text = unsafe {
@@ -374,6 +446,32 @@ mod tests {
                 (next_value, 1)
             );
             assert_eq!((result.cells, result.first_compose), (cells, false));
+            // SAFETY: These widths use the same established cluster and lookahead.
+            assert_eq!(unsafe { ptr2cells(current.ptr) }, cells);
+            let ascii_cells = if input[0] < 0x80 { 1 } else { cells };
+            // SAFETY: ASCII needs one byte; other input has the established cluster prefix.
+            assert_eq!(unsafe { utf_ptr2cells(current.ptr) }, ascii_cells);
+            // SAFETY: Every byte in the exact counted input is readable and immutable.
+            assert_eq!(
+                unsafe { mb_string2cells_len(current.ptr, input.len()) },
+                counted_cells
+            );
+            if let Some(terminated_cells) = terminated_cells {
+                // SAFETY: The first NUL terminates this readable, immutable test prefix.
+                assert_eq!(unsafe { mb_string2cells(current.ptr) }, terminated_cells);
+            }
+        }
+        // SAFETY: This one-byte slice ends at the protected page.
+        let ascii = unsafe { mapping.cast::<u8>().add(page_size - 1) };
+        // SAFETY: The byte belongs to the writable first page.
+        unsafe { *ascii = b'a' };
+        // SAFETY: The raw ASCII width requires only this readable byte.
+        assert_eq!(unsafe { utf_ptr2cells(ascii.cast()) }, 1);
+        // SAFETY: A positive count of one grants exactly this single input byte.
+        assert_eq!(unsafe { mb_string2cells_len(ascii.cast(), 1) }, 1);
+        for count in [0, libc::c_int::MAX as usize + 1] {
+            // SAFETY: The pointer is non-null; a nonpositive converted count reads no bytes.
+            assert_eq!(unsafe { mb_string2cells_len(ascii.cast(), count) }, 0);
         }
         // SAFETY: No borrowed input is used after releasing the complete mapping.
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);

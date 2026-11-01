@@ -100,7 +100,7 @@ describe('mbyte', function()
       eq({ 1, 0, 1, lib.dy_escape_width, false }, scan('\t', 0x09, 1))
       eq(lib.dy_escape_width, lib.ptr2cells(tab))
       eq(1, lib.utf_ptr2cells(tab))
-      eq(1, lib.mb_string2cells(tab))
+      eq(lib.dy_escape_width, lib.mb_string2cells(tab))
     end)
   end)
 
@@ -425,6 +425,51 @@ describe('mbyte', function()
         table.insert(e_offsets, result.end_off)
       end
       eq(expected_offsets, { b = b_offsets, e = e_offsets })
+    end)
+  end)
+
+  describe('cell widths', function()
+    local function widths(text)
+      local input = to_cstr(text)
+      return {
+        lib.ptr2cells(input),
+        lib.utf_ptr2cells(input),
+        tonumber(lib.mb_string2cells(input)),
+        tonumber(lib.mb_string2cells_len(input, #text)),
+      }
+    end
+
+    itp('preserves ASCII, NUL, and malformed-base conventions', function()
+      local escape_width = lib.dy_escape_width
+      eq({ escape_width, 1, 0, 0 }, widths(''))
+      eq({ escape_width, 1, escape_width, escape_width }, widths('\t'))
+      eq({ escape_width, 1, 0, escape_width + 1 }, widths('\0a'))
+      eq({ 4, 4, 4, 4 }, widths('\xff'))
+      eq({ escape_width, escape_width, escape_width + 1, escape_width + 1 }, widths('\xc0\x80a'))
+    end)
+
+    itp('distinguishes the first cluster from the complete string', function()
+      eq({ 1, 1, 3, 3 }, widths('é漢'))
+      eq({ 2, 2, 3, 3 }, widths('❤️x'))
+      eq({ 4, 4, 5, 5 }, widths('\xff́x'))
+      eq({ 4, 4, 8, 8 }, widths('\xe2\x82'))
+      eq({ 1, 1, 5, 5 }, widths('e\xcc'))
+    end)
+
+    itp('measures only the counted prefix', function()
+      local input = to_cstr('éx')
+      for index, cells in ipairs({ 0, 1, 5, 1, 2 }) do
+        eq(cells, lib.mb_string2cells_len(input, index - 1))
+      end
+    end)
+
+    itp('preserves the native signed count conversion', function()
+      local input = to_cstr('a')
+      eq(0, lib.mb_string2cells_len(input, 0x80000000))
+      eq(0, lib.mb_string2cells_len(input, 0xffffffff))
+      if ffi.sizeof('size_t') > 4 then
+        eq(1, lib.mb_string2cells_len(input, 0x100000001))
+      end
     end)
   end)
 

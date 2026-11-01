@@ -3,11 +3,31 @@
 
 mod ffi;
 
-pub use ffi::utf_ptr2cells;
+use std::ffi::CStr;
+
 use rustvim_unicode::clusters;
 pub(crate) use rustvim_unicode::clusters::ClusterInfo;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
+
+/// Measures the first cluster, treating every raw ASCII byte as one cell.
+pub fn utf_ptr2cells(text: &CStr) -> i32 {
+    let input = text.to_bytes_with_nul();
+    if input[0] < 0x80 {
+        return 1;
+    }
+    let cluster = first_cluster(input).expect("a non-ASCII first byte starts a cluster");
+    i32::try_from(cluster.cells).expect("native display widths fit in an i32")
+}
+
+/// Measures an exact byte slice under the current native display policy.
+pub(crate) fn string_cells(text: &[u8]) -> usize {
+    clusters::string_cells(
+        text,
+        ffi::display_options(crate::grid::MAX_SCHAR_SIZE - 1),
+        ffi::codepoint_properties,
+    )
+}
 
 /// Decodes renderer metadata using the current native options and width policy.
 pub(crate) fn first_cluster(text: &[u8]) -> Option<ClusterInfo> {
