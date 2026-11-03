@@ -14,6 +14,7 @@ use crate::decoding::validate;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::graphemes::Cluster;
+use crate::graphemes::cluster_count;
 use crate::graphemes::head_offset;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
@@ -482,6 +483,55 @@ pub unsafe extern "C" fn utfc_ptr2len_len(input: *const c_char, size: c_int) -> 
 pub unsafe extern "C" fn utfc_ptr2len(input: *const c_char) -> c_int {
     // SAFETY: The caller guarantees the terminated stream and stable options.
     unsafe { utfc_ptr2len_len(input, c_int::MAX) }
+}
+
+/// Counts clusters in a native NUL-terminated string, or zero for null.
+///
+/// # Safety
+///
+/// A non-null input must point to an immutable NUL-terminated string that fits
+/// in a Rust slice. Native Arabic options must remain stable during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_charlen(input: *const c_char) -> c_int {
+    if input.is_null() {
+        return 0;
+    }
+    // SAFETY: The caller guarantees the readable, immutable terminated string.
+    let bytes = unsafe { CStr::from_ptr(input) }.to_bytes_with_nul();
+    // SAFETY: C owns these options and the caller excludes concurrent writes.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    cluster_count(bytes, usize::MAX, arabic_ligatures) as c_int
+}
+
+/// Counts native clusters starting before the byte limit, stopping at NUL.
+///
+/// # Safety
+///
+/// For positive len, input must be non-null and readable through NUL or len
+/// bytes. If the limit cuts a codepoint, its tail through the first invalid
+/// continuation must also be readable. All exposed bytes must be immutable
+/// within one allocation that fits in a Rust slice. Native Arabic options
+/// must remain stable. A nonpositive len accesses neither input nor options.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_charlen_len(input: *const c_char, len: c_int) -> c_int {
+    if len <= 0 {
+        return 0;
+    }
+    let limit = len as usize;
+    let mut readable = 0;
+    while readable < limit {
+        // SAFETY: The caller supplies this prefix; stop at NUL before reading further.
+        if unsafe { *input.add(readable) } == 0 {
+            break;
+        }
+        readable += 1;
+    }
+    // SAFETY: The prefix is readable, and the caller supplies any final partial
+    // codepoint's tail. Completing it preserves boundaries before the limit.
+    let bytes = unsafe { read_indexing_input(input.cast(), readable) };
+    // SAFETY: C owns these options and the caller excludes concurrent writes.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    cluster_count(bytes, limit, arabic_ligatures) as c_int
 }
 
 /// Checks the C boundary's lengths, write limits, and terminator behavior.

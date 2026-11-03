@@ -1497,39 +1497,6 @@ char *mb_prevptr(char *line, char *p)
   return p;
 }
 
-/// Return the character length of "str".  Each multi-byte character (with
-/// following composing characters) counts as one.
-int mb_charlen(const char *str)
-  FUNC_ATTR_PURE
-{
-  const char *p = str;
-  int count;
-
-  if (p == NULL) {
-    return 0;
-  }
-
-  for (count = 0; *p != NUL; count++) {
-    p += utfc_ptr2len(p);
-  }
-
-  return count;
-}
-
-/// Like mb_charlen() but for a string with specified length.
-int mb_charlen_len(const char *str, int len)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
-{
-  const char *p = str;
-  int count;
-
-  for (count = 0; *p != NUL && p < str + len; count++) {
-    p += utfc_ptr2len(p);
-  }
-
-  return count;
-}
-
 /// Try to unescape a multibyte character
 ///
 /// Used for the rhs and lhs of the mappings.

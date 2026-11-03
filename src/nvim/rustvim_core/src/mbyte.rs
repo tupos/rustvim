@@ -40,7 +40,11 @@ pub(crate) fn first_cluster(text: &[u8]) -> Option<ClusterInfo> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::c_int;
+
     use rustvim_unicode::decoding::DecodeError;
+    use rustvim_unicode::ffi::mb_charlen;
+    use rustvim_unicode::ffi::mb_charlen_len;
 
     use super::ffi;
 
@@ -52,6 +56,127 @@ mod tests {
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
+
+    /// Nullable strings, empty strings, and nonpositive bounds return zero.
+    #[test]
+    fn cluster_count_exports_accept_empty_inputs() {
+        // SAFETY: Null is supported by the nullable export and by nonpositive bounds.
+        unsafe {
+            assert_eq!(mb_charlen(std::ptr::null()), 0);
+            assert_eq!(mb_charlen(c"".as_ptr()), 0);
+            assert_eq!(mb_charlen_len(c"".as_ptr(), c_int::MAX), 0);
+            assert_eq!(mb_charlen_len(std::ptr::null(), 0), 0);
+            assert_eq!(mb_charlen_len(std::ptr::null(), c_int::MIN), 0);
+        }
+    }
+
+    /// Completes final codepoints, including malformed continuations just beyond the bound.
+    #[test]
+    fn bounded_cluster_count_preserves_final_codepoint_context() {
+        for (input, counts) in [
+            (b"e\xcc\x81x\0".as_slice(), [0, 1, 1, 1, 2, 2].as_slice()),
+            ("漢x\0".as_bytes(), &[0, 1, 1, 1, 2, 2]),
+            (b"\xd8\x80\xe2\0", &[0, 1, 1, 1, 1]),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbfx\0", &[0, 1, 1, 1, 1, 1, 1, 2, 2]),
+        ] {
+            for (limit, &expected) in counts.iter().enumerate() {
+                // SAFETY: Each array is terminated, including tails beyond the byte bound.
+                let actual = unsafe { mb_charlen_len(input.as_ptr().cast(), limit as c_int) };
+                assert_eq!(actual, expected, "{input:x?} limit {limit}");
+            }
+        }
+    }
+
+    /// Both exports stop at the first raw NUL, even when the byte limit is larger.
+    #[test]
+    fn cluster_count_exports_stop_at_nul() {
+        for (input, expected) in [
+            (b"e\0ignored".as_slice(), 1),
+            (b"\xd8\x80\xe2\0", 1),
+            (b"\xc0\x80\xcc\x81\0", 2),
+            (b"\xff\xcc\x81\0", 2),
+        ] {
+            // SAFETY: All arrays are immutable NUL-terminated strings.
+            unsafe {
+                assert_eq!(mb_charlen(input.as_ptr().cast()), expected, "{input:x?}");
+                assert_eq!(
+                    mb_charlen_len(input.as_ptr().cast(), c_int::MAX),
+                    expected,
+                    "{input:x?}"
+                );
+            }
+        }
+    }
+
+    /// Count adapters stop at the bound or NUL without scanning an unreadable suffix.
+    #[test]
+    #[cfg(unix)]
+    fn cluster_count_stays_before_a_protected_page() {
+        // SAFETY: sysconf reads the process's fixed page size.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        assert!(page_size > 0);
+        let page_size = page_size as usize;
+        // SAFETY: Creates two private pages unrelated to existing memory.
+        let mapping = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page_size * 2,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(mapping, libc::MAP_FAILED);
+        // SAFETY: The second page belongs to this mapping and will hold no input bytes.
+        if unsafe { libc::mprotect(mapping.add(page_size), page_size, libc::PROT_NONE) } != 0 {
+            // SAFETY: Releases the complete mapping before reporting failure.
+            unsafe { libc::munmap(mapping, page_size * 2) };
+            panic!("failed to protect the suffix page");
+        }
+        for (input, counts) in [
+            (b"a".as_slice(), [0, 1].as_slice()),
+            ("漢".as_bytes(), &[0, 1, 1, 1]),
+            (b"e\xcc\x81", &[0, 1, 1, 1]),
+            ("क्‍ष".as_bytes(), &[0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]),
+            (b"\xe2\0", &[0, 1, 1]),
+            (b"\xd8\x80\xe2\0", &[0, 1, 1, 1, 1]),
+            (b"a\0", &[0, 1, 1]),
+            (b"\0", &[0, 0]),
+        ] {
+            // SAFETY: The writable span ends exactly at the protected page.
+            let text = unsafe {
+                std::slice::from_raw_parts_mut(
+                    mapping.cast::<u8>().add(page_size - input.len()),
+                    input.len(),
+                )
+            };
+            text.copy_from_slice(input);
+            for (limit, &expected) in counts.iter().enumerate() {
+                // SAFETY: The current prefix and any final codepoint tail are readable.
+                let actual = unsafe {
+                    rustvim_unicode::ffi::mb_charlen_len(text.as_ptr().cast(), limit as i32)
+                };
+                assert_eq!(actual, expected, "{input:x?} limit {limit}");
+            }
+            if input.contains(&0) {
+                // SAFETY: The NUL before the guard terminates both reads.
+                unsafe {
+                    let expected = *counts.last().unwrap();
+                    assert_eq!(
+                        rustvim_unicode::ffi::mb_charlen(text.as_ptr().cast()),
+                        expected
+                    );
+                    assert_eq!(
+                        rustvim_unicode::ffi::mb_charlen_len(text.as_ptr().cast(), i32::MAX),
+                        expected
+                    );
+                }
+            }
+        }
+        // SAFETY: No borrowed span remains in use after releasing the mapping.
+        assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);
     }
 
     /// Native head lookup respects both a lower guard and an exact readable tail.

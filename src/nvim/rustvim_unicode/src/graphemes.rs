@@ -36,6 +36,23 @@ pub fn cluster_len(input: &[u8], arabic_ligatures: bool) -> Result<usize, Decode
     Ok(cluster.len())
 }
 
+/// Counts Neovim-compatible clusters whose first byte is before limit.
+///
+/// Stops at a raw NUL or the end of input. The limit applies to cluster starts:
+/// a cluster starting before it counts even when the cluster ends beyond it.
+/// Supply the remaining bytes of a codepoint cut by the limit when available.
+/// Malformed or incomplete first sequences consume one byte, matching the
+/// native recovery rule. Arabic joining follows the supplied shaping policy.
+pub fn cluster_count(input: &[u8], limit: usize, arabic_ligatures: bool) -> usize {
+    let mut position = 0;
+    let mut count = 0;
+    while position < limit.min(input.len()) && input[position] != 0 {
+        position += cluster_len(&input[position..], arabic_ligatures).unwrap_or(1);
+        count += 1;
+    }
+    count
+}
+
 /// Finds the byte distance back to the containing cluster's first byte.
 ///
 /// ASCII, NUL, and malformed bytes return zero. Complete legacy encodings
@@ -244,10 +261,108 @@ pub(crate) fn is_boundary(
 mod tests {
     use super::Cluster;
     use super::breaks_without_context;
+    use super::cluster_count;
     use super::cluster_len;
     use super::head_offset;
     use crate::decoding::DecodeError;
     use crate::indexing::IndexOutOfBounds;
+
+    /// Counts cluster starts correctly at every byte limit, including inside a codepoint.
+    #[test]
+    fn cluster_counts_match_known_boundaries() {
+        for (text, starts) in [
+            ("", [].as_slice()),
+            ("abc", [0_usize, 1, 2].as_slice()),
+            ("e\u{301}漢", &[0, 3]),
+            ("🧑‍🌾!", &[0, 11]),
+            ("🇦🇽🇦", &[0, 8]),
+            ("क्षx", &[0, 9]),
+            ("\u{94d}\u{93c}कx", &[0, 9]),
+            ("각x", &[0, 9]),
+            ("\u{600}a", &[0, 2]),
+            ("\r\n", &[0, 1]),
+        ] {
+            assert_eq!(
+                cluster_count(text.as_bytes(), usize::MAX, false),
+                starts.len()
+            );
+            for limit in 0..=text.len() + 1 {
+                let expected = starts.iter().filter(|&&start| start < limit).count();
+                assert_eq!(
+                    cluster_count(text.as_bytes(), limit, false),
+                    expected,
+                    "{text:?} limit {limit}"
+                );
+            }
+        }
+    }
+
+    /// Preserves NUL termination, malformed-byte fallback, and legacy sequence lengths.
+    #[test]
+    fn cluster_counts_preserve_native_recovery() {
+        for (input, starts) in [
+            (b"\0ignored".as_slice(), [].as_slice()),
+            (b"e\0\xcc\x81", [0_usize].as_slice()),
+            (b"\xff\xcc\x81", &[0, 1]),
+            (b"\xd8\x80\xff\0", &[0]),
+            (b"\xd8\x80\xe2\0", &[0]),
+            (b"\xf0\x9f\0", &[0, 1]),
+            (b"\xc0\x80\xcc\x81", &[0, 2]),
+            (b"\xc1\xa1\xcc\x81", &[0]),
+            (b"\xed\xa0\x80\xcc\x81", &[0]),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81", &[0]),
+        ] {
+            assert_eq!(cluster_count(input, usize::MAX, false), starts.len());
+            for limit in 0..=input.len() + 1 {
+                let expected = starts.iter().filter(|&&start| start < limit).count();
+                assert_eq!(
+                    cluster_count(input, limit, false),
+                    expected,
+                    "{input:x?} limit {limit}"
+                );
+            }
+        }
+    }
+
+    /// Lam/alef joining changes counts only when Arabic shaping is requested.
+    #[test]
+    fn cluster_counts_follow_arabic_shaping() {
+        let input = "لاَx".as_bytes();
+        for (enabled, starts) in [
+            (false, [0_usize, 2, 6].as_slice()),
+            (true, [0, 6].as_slice()),
+        ] {
+            for limit in 0..=input.len() + 1 {
+                let expected = starts.iter().filter(|&&start| start < limit).count();
+                assert_eq!(
+                    cluster_count(input, limit, enabled),
+                    expected,
+                    "limit {limit}, Arabic {enabled}"
+                );
+            }
+        }
+    }
+
+    /// Unterminated slices remain usable and incomplete first sequences recover byte by byte.
+    #[test]
+    fn cluster_counts_accept_exact_slices() {
+        let input = "😀".as_bytes();
+        for available in 0..input.len() {
+            assert_eq!(
+                cluster_count(&input[..available], usize::MAX, false),
+                available
+            );
+        }
+        assert_eq!(cluster_count(input, usize::MAX, false), 1);
+    }
+
+    /// Long composing sequences remain one cluster without a display-size cap.
+    #[test]
+    fn cluster_counts_do_not_truncate_long_clusters() {
+        let input = format!("e{}x", "\u{301}".repeat(4096));
+        assert_eq!(cluster_count(input.as_bytes(), input.len() - 1, false), 1);
+        assert_eq!(cluster_count(input.as_bytes(), usize::MAX, false), 2);
+    }
 
     /// Every byte position agrees with native combining, emoji, Indic, and Hangul clusters.
     #[test]

@@ -67,6 +67,13 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Counts clusters up to NUL; a null string has length zero.
+DLLEXPORT int mb_charlen(const char *str) REAL_FATTR_PURE;
+/// Counts clusters starting before len, stopping at NUL.
+/// A partial final codepoint needs readable bytes beyond len.
+DLLEXPORT int mb_charlen_len(const char *str, int len)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+
 /// Finds the byte distance to the containing cluster's start.
 /// ASCII, NUL, and malformed bytes return zero; base limits lookbehind.
 DLLEXPORT int utf_head_off(const char *base, const char *p)
