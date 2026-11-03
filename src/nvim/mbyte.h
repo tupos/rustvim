@@ -67,6 +67,11 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Finds the byte distance to the containing cluster's start.
+/// ASCII, NUL, and malformed bytes return zero; base limits lookbehind.
+DLLEXPORT int utf_head_off(const char *base, const char *p)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(2);
+
 /// Measures one cluster and returns its next decoded character.
 /// A leading NUL leaves cur unchanged and reports its escape width.
 DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;

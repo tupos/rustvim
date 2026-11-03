@@ -10,6 +10,7 @@ pub use unicode_segmentation::UNICODE_VERSION;
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
+use crate::indexing::IndexOutOfBounds;
 use crate::indexing::codepoint_bounds;
 
 /// Returns the byte length of the first cluster under Neovim's rules.
@@ -33,6 +34,84 @@ pub fn cluster_len(input: &[u8], arabic_ligatures: bool) -> Result<usize, Decode
     };
     while cluster.extend(input) {}
     Ok(cluster.len())
+}
+
+/// Finds the byte distance back to the containing cluster's first byte.
+///
+/// ASCII, NUL, and malformed bytes return zero. Complete legacy encodings
+/// retain their source lengths. The search stops at NUL or malformed preceding
+/// bytes, and requests earlier Unicode context only when the local pair needs it.
+///
+/// # Errors
+///
+/// Returns IndexOutOfBounds when index does not identify a byte in input.
+pub fn head_offset(
+    input: &[u8],
+    index: usize,
+    arabic_ligatures: bool,
+) -> Result<usize, IndexOutOfBounds> {
+    let bounds = codepoint_bounds(input, index)?;
+    if input[index].is_ascii() {
+        return Ok(0);
+    }
+    let Ok(mut current) = decode(&input[bounds.start..bounds.end]) else {
+        return Ok(0);
+    };
+    let input = &input[..bounds.end];
+    let mut start = bounds.start;
+    while start > 0 {
+        if input[start - 1] == 0 {
+            break;
+        }
+        let previous = codepoint_bounds(&input[..start], start - 1)
+            .expect("the preceding prefix contains a byte");
+        let Ok(decoded) = decode(&input[previous.start..start]) else {
+            break;
+        };
+        if input[previous.start].is_ascii() {
+            start = previous.start;
+            break;
+        }
+        let arabic_pair = arabic_ligatures
+            && decoded.value == 0x0644
+            && matches!(current.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
+        // Native lookbehind separates overlong CR/LF encodings. Raw ASCII
+        // was handled above, so this only preserves the legacy encoding case.
+        let legacy_crlf = decoded.value == 0x0d && current.value == 0x0a;
+        if (legacy_crlf || breaks_without_context(decoded.value, current.value)) && !arabic_pair {
+            break;
+        }
+        start = previous.start;
+        current = decoded;
+    }
+
+    let mut position = start;
+    while position < index {
+        let len = cluster_len(&input[position..], arabic_ligatures)
+            .expect("the backward search selected complete sequences");
+        if position + len > index {
+            return Ok(index - position);
+        }
+        position += len;
+    }
+    Ok(0)
+}
+
+/// Identifies boundaries that cannot be changed by earlier Unicode context.
+///
+/// The chunk starts at one instead of zero so the cursor requests missing
+/// context rather than assuming the previous character begins the string.
+/// A context request conservatively keeps the backward search going.
+fn breaks_without_context(previous: u32, next: u32) -> bool {
+    let mut bytes = [0; 8];
+    let before = grapheme_character(previous).encode_utf8(&mut bytes).len();
+    let after = grapheme_character(next)
+        .encode_utf8(&mut bytes[before..])
+        .len();
+    let chunk = std::str::from_utf8(&bytes[..before + after])
+        .expect("both codepoints were encoded as UTF-8");
+    let mut cursor = GraphemeCursor::new(1 + before, 1 + before + after, true);
+    matches!(cursor.is_boundary(chunk, 1), Ok(true))
 }
 
 /// Tracks a cluster while the C adapter makes one more candidate readable.
@@ -164,8 +243,113 @@ pub(crate) fn is_boundary(
 #[cfg(test)]
 mod tests {
     use super::Cluster;
+    use super::breaks_without_context;
     use super::cluster_len;
+    use super::head_offset;
     use crate::decoding::DecodeError;
+    use crate::indexing::IndexOutOfBounds;
+
+    /// Every byte position agrees with native combining, emoji, Indic, and Hangul clusters.
+    #[test]
+    fn head_offsets_match_native_clusters() {
+        for (text, lengths) in [
+            ("e\u{301}漢", [3_usize, 3].as_slice()),
+            ("🧑‍🌾!", &[11, 1]),
+            ("🇦🇽🇦", &[8, 4]),
+            ("क्ष", &[9]),
+            ("\u{94d}\u{93c}क", &[9]),
+            ("a\u{94d}क", &[7]),
+            ("각x", &[9, 1]),
+            ("سلام", &[2, 4, 2]),
+        ] {
+            let mut start = 0;
+            for &len in lengths {
+                for index in start..start + len {
+                    assert_eq!(
+                        head_offset(text.as_bytes(), index, true),
+                        Ok(index - start),
+                        "{text:?} byte {index}"
+                    );
+                }
+                start += len;
+            }
+            assert_eq!(start, text.len());
+        }
+    }
+
+    /// NULs, malformed bytes, and legacy controls retain their native recovery boundaries.
+    #[test]
+    fn head_offsets_preserve_native_recovery() {
+        for (input, offsets) in [
+            (b"\xffe\xcc\x81".as_slice(), [0_usize, 0, 1, 2].as_slice()),
+            (b"a\0\xcc\x81", &[0, 0, 0, 1]),
+            (b"\xff\xcc\x81", &[0, 0, 1]),
+            (b"\xe2\x82\0", &[0, 0, 0]),
+            (b"\x80\x80", &[0, 0]),
+            (b"\xc0\x80\xcc\x81", &[0, 1, 0, 1]),
+            (b"\xc0\x8d\xc0\x8a", &[0, 1, 0, 1]),
+        ] {
+            for (index, &offset) in offsets.iter().enumerate() {
+                assert_eq!(head_offset(input, index, false), Ok(offset), "{input:x?}");
+            }
+        }
+    }
+
+    /// Overlong encodings, surrogates, and six-byte values retain original byte offsets.
+    #[test]
+    fn head_offsets_preserve_legacy_lengths() {
+        for input in [
+            b"\xf0\x80\x83\xa9\xcc\x81".as_slice(),
+            b"\xed\xa0\x80\xcc\x81",
+            b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81",
+            b"\xc1\xa1\xcc\x81",
+        ] {
+            for index in 0..input.len() {
+                assert_eq!(head_offset(input, index, false), Ok(index), "{input:x?}");
+            }
+        }
+    }
+
+    /// Lam and alef join only when the supplied shaping policy permits it.
+    #[test]
+    fn head_offsets_follow_arabic_shaping() {
+        let input = "لا".as_bytes();
+        for enabled in [false, true] {
+            for index in 0..input.len() {
+                let expected = if enabled { index } else { index % 2 };
+                assert_eq!(head_offset(input, index, enabled), Ok(expected));
+            }
+        }
+    }
+
+    /// Missing positions return a structured error before accessing the input.
+    #[test]
+    fn head_offsets_reject_missing_bytes() {
+        for (input, index) in [(b"".as_slice(), 0), (b"a", 1), (b"a", usize::MAX)] {
+            assert_eq!(
+                head_offset(input, index, false),
+                Err(IndexOutOfBounds {
+                    index,
+                    len: input.len(),
+                })
+            );
+        }
+    }
+
+    /// The local probe stops at certain boundaries and retains contextual candidates.
+    #[test]
+    fn local_boundary_probe_does_not_assume_missing_context() {
+        for (previous, next) in [
+            (0x1f1e6, 0x1f1fd),
+            (0x200d, 0x1f600),
+            (0x94d, 0x915),
+            (0x600, 0x1f600),
+        ] {
+            assert!(!breaks_without_context(previous, next));
+        }
+        assert!(breaks_without_context(0x6f22, 0x5b57));
+        assert!(breaks_without_context(0x85, 0x301));
+    }
 
     /// Covers combining marks, emoji, flags, Indic conjuncts, and Hangul.
     #[test]

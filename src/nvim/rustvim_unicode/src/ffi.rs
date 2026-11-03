@@ -14,6 +14,7 @@ use crate::decoding::validate;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::graphemes::Cluster;
+use crate::graphemes::head_offset;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
@@ -345,6 +346,38 @@ pub unsafe extern "C" fn utf_cp_bounds_len(
 pub unsafe extern "C" fn utf_cp_bounds(base: *const c_char, input: *const c_char) -> CharBoundsOff {
     // SAFETY: The caller guarantees the readable prefix and terminated tail.
     unsafe { utf_cp_bounds_len(base, input, c_int::MAX) }
+}
+
+/// Finds the containing cluster's start through Neovim's C ABI.
+///
+/// ASCII and NUL need only one readable byte and do not inspect base.
+///
+/// # Safety
+///
+/// input must be non-null and readable. For non-ASCII input, base must be
+/// non-null and at or before input in the same allocation. The entire prefix
+/// must be readable and immutable, as must the containing sequence through its
+/// end or first invalid continuation. The span must fit in a Rust slice.
+/// Native Arabic options must remain stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_head_off(base: *const c_char, input: *const c_char) -> c_int {
+    // SAFETY: The caller supplies a readable first byte.
+    if unsafe { *input.cast::<u8>() }.is_ascii() {
+        return 0;
+    }
+    // SAFETY: The caller supplies the readable prefix and the containing sequence's tail.
+    let bounds = unsafe { utf_cp_bounds(base, input) };
+    // SAFETY: Both pointers belong to the same allocation with base at or before input.
+    let index = usize::try_from(unsafe { input.offset_from(base) })
+        .expect("base precedes the input position");
+    let tail = usize::try_from(bounds.end_off).expect("codepoint bounds have a positive tail");
+    // SAFETY: The caller retains the prefix; the existing boundary adapter establishes
+    // exactly the containing sequence's readable tail, without scanning the suffix.
+    let bytes = unsafe { slice::from_raw_parts(base.cast::<u8>(), index + tail) };
+    // SAFETY: C owns these option values and excludes concurrent writes for this call.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    head_offset(bytes, index, arabic_ligatures)
+        .expect("the borrowed prefix contains the input position") as c_int
 }
 
 /// Validates a native byte span or a NUL-terminated string.

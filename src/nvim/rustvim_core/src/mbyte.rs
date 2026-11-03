@@ -54,6 +54,80 @@ mod tests {
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
     }
 
+    /// Native head lookup respects both a lower guard and an exact readable tail.
+    #[test]
+    #[cfg(unix)]
+    fn head_lookup_stays_inside_readable_pages() {
+        // SAFETY: sysconf reads the fixed process page size.
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        assert!(page_size > 0);
+        let page_size = page_size as usize;
+        // SAFETY: Reserves three private pages unrelated to existing allocations.
+        let mapping = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page_size * 3,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        assert_ne!(mapping, libc::MAP_FAILED);
+        // SAFETY: The middle page belongs to this mapping; both outer pages stay protected.
+        if unsafe {
+            libc::mprotect(
+                mapping.add(page_size),
+                page_size,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
+        } != 0
+        {
+            // SAFETY: Releases the complete mapping before reporting the failure.
+            unsafe { libc::munmap(mapping, page_size * 3) };
+            panic!("failed to make the input page writable");
+        }
+        for (input, offsets) in [
+            (b"a".as_slice(), [0_usize].as_slice()),
+            (b"\0", &[0]),
+            ("漢".as_bytes(), &[0, 1, 2]),
+            (b"e\xcc\x81", &[0, 1, 2]),
+            ("क्‍ष".as_bytes(), &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]),
+            (b"\xe2\0", &[0, 0]),
+            (b"\x80", &[0]),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf", &[0, 1, 2, 3, 4, 5]),
+        ] {
+            for padding in [0, page_size - input.len()] {
+                // SAFETY: This span lies entirely inside the writable middle page.
+                let text = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        mapping.cast::<u8>().add(page_size + padding),
+                        input.len(),
+                    )
+                };
+                text.copy_from_slice(input);
+                for (index, &expected) in offsets.iter().enumerate() {
+                    // SAFETY: Both pointers share this immutable readable prefix, and
+                    // the current sequence ends within the provided bytes.
+                    let actual = unsafe {
+                        rustvim_unicode::ffi::utf_head_off(
+                            text.as_ptr().cast(),
+                            text.as_ptr().add(index).cast(),
+                        )
+                    };
+                    assert_eq!(actual as usize, expected, "{input:x?} byte {index}");
+                }
+            }
+        }
+        // SAFETY: Raw ASCII needs only its first byte and does not inspect base.
+        assert_eq!(
+            unsafe { rustvim_unicode::ffi::utf_head_off(std::ptr::null(), c"a".as_ptr()) },
+            0
+        );
+        // SAFETY: No borrowed input is used after releasing all three pages.
+        assert_eq!(unsafe { libc::munmap(mapping, page_size * 3) }, 0);
+    }
+
     /// Bounded valid, malformed, and truncated inputs never read a following page.
     #[test]
     #[cfg(unix)]
