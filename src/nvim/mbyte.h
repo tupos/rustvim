@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/types.h>  // IWYU pragma: keep
-#include <utf8proc.h>
 #include <uv.h>  // IWYU pragma: keep
 
 #include "nvim/ascii_defs.h"
@@ -72,6 +71,10 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 /// Measures at most size bytes; a nonpositive size returns zero without reading p.
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
+
+/// Returns whether c combines with a preceding space and needs a leading space.
+/// ASCII and invalid codepoints return false.
+DLLEXPORT bool utf_iscomposing_first(int c) REAL_FATTR_PURE;
 
 /// Counts clusters up to NUL; a null string has length zero.
 DLLEXPORT int mb_charlen(const char *str) REAL_FATTR_PURE;
@@ -221,15 +224,6 @@ static inline StrCharInfo utf_ptr2StrCharInfo_len(const char *ptr, int size)
 static inline int basechar_cells_impl(CharInfo c)
 {
   return c.value < 0 ? 4 : (c.value < 0x80 ? ascii2cells(c.value) : utf_char2cells(c.value));
-}
-
-/// When "c" is the first char of a string, determine if it needs to be prefixed
-/// by a space byte to be drawn correctly, and not merge with the space left of
-/// the string.
-static inline bool utf_iscomposing_first(int c)
-  FUNC_ATTR_PURE
-{
-  return c >= 128 && !utf8proc_grapheme_break(' ', c);
 }
 
 /// Return number of display cells occupied by ASCII byte "b".

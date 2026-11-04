@@ -15,6 +15,7 @@ use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::graphemes::Cluster;
 use crate::graphemes::cluster_count;
+use crate::graphemes::combines_with_space;
 use crate::graphemes::head_offset;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
@@ -39,6 +40,17 @@ pub struct CharBoundsOff {
     pub begin_off: i8,
     /// Number of bytes to move forward to the byte after the codepoint.
     pub end_off: i8,
+}
+
+/// Reports whether a native codepoint needs a leading display space.
+///
+/// ASCII, negative values, surrogates, and values above Unicode's range return false.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_iscomposing_first(codepoint: c_int) -> bool {
+    u32::try_from(codepoint)
+        .ok()
+        .and_then(char::from_u32)
+        .is_some_and(combines_with_space)
 }
 
 /// Returns the encoded length through Neovim's existing C ABI.
@@ -635,12 +647,35 @@ mod tests {
     use super::utf_char2len;
     use super::utf_cp_bounds;
     use super::utf_cp_bounds_len;
+    use super::utf_iscomposing_first;
     use super::utf_ptr2_char_info;
     use super::utf_ptr2char;
     use super::utf_ptr2len;
     use super::utf_ptr2len_len;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// The native predicate preserves ASCII fast paths and rejects non-scalar integers.
+    #[test]
+    fn leading_space_export_handles_ascii_and_invalid_values() {
+        for value in 0..128 {
+            assert!(!utf_iscomposing_first(value), "{value:#x}");
+        }
+        for value in [
+            c_int::MIN,
+            -1,
+            0xd800,
+            0xdfff,
+            0x11_0000,
+            0x20_0000,
+            c_int::MAX,
+        ] {
+            assert!(!utf_iscomposing_first(value), "{value:#x}");
+        }
+        for value in [0x301, 0x20dd, 0x93e, 0x200d, 0x1f3fb] {
+            assert!(utf_iscomposing_first(value), "{value:#x}");
+        }
+    }
 
     /// Checks the exported length at standard and legacy range boundaries.
     #[test]

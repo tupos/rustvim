@@ -13,6 +13,15 @@ use crate::decoding::decode;
 use crate::indexing::IndexOutOfBounds;
 use crate::indexing::codepoint_bounds;
 
+/// Returns whether a leading character combines with a preceding space.
+///
+/// Such characters need a space prefix when displayed on their own. Extended
+/// grapheme rules include combining marks, spacing marks, and joiners. ASCII
+/// always returns false.
+pub fn combines_with_space(character: char) -> bool {
+    !character.is_ascii() && !is_boundary(b" ", 1, character, u32::from)
+}
+
 /// Returns the byte length of the first cluster under Neovim's rules.
 ///
 /// Empty input and a leading NUL return zero. ASCII bytes always start a new
@@ -263,9 +272,35 @@ mod tests {
     use super::breaks_without_context;
     use super::cluster_count;
     use super::cluster_len;
+    use super::combines_with_space;
     use super::head_offset;
     use crate::decoding::DecodeError;
     use crate::indexing::IndexOutOfBounds;
+
+    /// Leading-space decisions follow grapheme boundaries for marks, joiners, and bases.
+    #[test]
+    fn space_combining_uses_extended_grapheme_rules() {
+        for (character, expected) in [
+            ('\0', false),
+            ('a', false),
+            ('\u{7f}', false),
+            ('\u{85}', false),
+            ('\u{ad}', false),
+            ('\u{301}', true),
+            ('\u{20dd}', true),
+            ('\u{93e}', true),
+            ('\u{200c}', true),
+            ('\u{200d}', true),
+            ('\u{fe0f}', true),
+            ('\u{1f3fb}', true),
+            ('\u{600}', false),
+            ('क', false),
+            ('😀', false),
+            ('\u{fffd}', false),
+        ] {
+            assert_eq!(combines_with_space(character), expected, "{character:?}");
+        }
+    }
 
     /// Counts cluster starts correctly at every byte limit, including inside a codepoint.
     #[test]
