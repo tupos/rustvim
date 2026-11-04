@@ -72,6 +72,10 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Returns the last composing component of the first cluster, or NULL.
+/// Reads at most len bytes and stops at NUL; malformed bytes retain native recovery.
+DLLEXPORT const char *utf_last_composing_char(const char *p, size_t len) REAL_FATTR_PURE;
+
 /// Returns whether c combines with a preceding space and needs a leading space.
 /// ASCII and invalid codepoints return false.
 DLLEXPORT bool utf_iscomposing_first(int c) REAL_FATTR_PURE;

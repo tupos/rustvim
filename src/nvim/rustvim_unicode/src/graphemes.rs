@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::ops::Range;
+
 use unicode_segmentation::GraphemeCursor;
 use unicode_segmentation::GraphemeIncomplete;
 /// Unicode data version used by the grapheme scanner.
@@ -43,6 +45,70 @@ pub fn cluster_len(input: &[u8], arabic_ligatures: bool) -> Result<usize, Decode
     };
     while cluster.extend(input) {}
     Ok(cluster.len())
+}
+
+/// Finds the last composing component of the first cluster.
+///
+/// Returns None when the input is empty, starts with NUL, or has no composing
+/// component. Raw ASCII always starts a new cluster. Arabic lam/alef pairs
+/// join when arabic_ligatures is enabled.
+///
+/// Malformed or incomplete sequences consume one byte and use that byte's
+/// value for boundary decisions, including at the start of input. Legacy
+/// encodings keep their source widths. The returned range stays within input.
+/// The property provider identifies assigned codepoints: native utf8proc treats
+/// unassigned values as Other even where Unicode reserves Control or emoji ranges.
+pub fn last_composing_range(
+    input: &[u8],
+    arabic_ligatures: bool,
+    is_assigned: impl Fn(u32) -> bool,
+) -> Option<Range<usize>> {
+    let &first = input.first()?;
+    if first == 0 {
+        return None;
+    }
+    let mut previous = decode(input).unwrap_or(DecodedCodepoint {
+        value: u32::from(first),
+        len: 1,
+    });
+    let character = |value| {
+        if is_assigned(value) {
+            grapheme_character(value)
+        } else {
+            '\u{fffd}'
+        }
+    };
+    let mut end = previous.len;
+    let mut utf8_len = character(previous.value).len_utf8();
+    let mut last = None;
+    while let Some(&byte) = input.get(end) {
+        if byte < 0x80 {
+            break;
+        }
+        let next = decode(&input[end..]).unwrap_or(DecodedCodepoint {
+            value: u32::from(byte),
+            len: 1,
+        });
+        let next_character = character(next.value);
+        let arabic_pair = arabic_ligatures
+            && previous.value == 0x0644
+            && matches!(next.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
+        if is_boundary_with(
+            &input[..end],
+            utf8_len,
+            next_character,
+            u32::from,
+            &character,
+        ) && !arabic_pair
+        {
+            break;
+        }
+        last = Some(end..end + next.len);
+        end += next.len;
+        utf8_len += next_character.len_utf8();
+        previous = next;
+    }
+    last
 }
 
 /// Counts Neovim-compatible clusters whose first byte is before limit.
@@ -228,6 +294,17 @@ pub(crate) fn is_boundary(
     next: char,
     invalid_value: impl Fn(u8) -> u32,
 ) -> bool {
+    is_boundary_with(prefix, utf8_len, next, invalid_value, grapheme_character)
+}
+
+/// Resolves a boundary using the caller's mapping to Unicode grapheme properties.
+fn is_boundary_with(
+    prefix: &[u8],
+    utf8_len: usize,
+    next: char,
+    invalid_value: impl Fn(u8) -> u32,
+    character: impl Fn(u32) -> char,
+) -> bool {
     let previous = codepoint_bounds(prefix, prefix.len() - 1)
         .expect("the accepted prefix contains a previous byte");
     let previous_value = decode(&prefix[previous.start..]).map_or_else(
@@ -235,9 +312,7 @@ pub(crate) fn is_boundary(
         |decoded| decoded.value,
     );
     let mut bytes = [0; 8];
-    let before_len = grapheme_character(previous_value)
-        .encode_utf8(&mut bytes)
-        .len();
+    let before_len = character(previous_value).encode_utf8(&mut bytes).len();
     let after_len = next.encode_utf8(&mut bytes[before_len..]).len();
     let chunk = std::str::from_utf8(&bytes[..before_len + after_len])
         .expect("both characters were encoded as UTF-8");
@@ -256,7 +331,7 @@ pub(crate) fn is_boundary(
                     |decoded| decoded.value,
                 );
                 let mut context_bytes = [0; 4];
-                let context = grapheme_character(value).encode_utf8(&mut context_bytes);
+                let context = character(value).encode_utf8(&mut context_bytes);
                 cursor.provide_context(context, end - context.len());
                 context_end = bounds.start;
             }
@@ -274,8 +349,105 @@ mod tests {
     use super::cluster_len;
     use super::combines_with_space;
     use super::head_offset;
+    use super::last_composing_range;
     use crate::decoding::DecodeError;
     use crate::indexing::IndexOutOfBounds;
+
+    /// Selects only the last component of the first cluster under Neovim's rules.
+    #[test]
+    fn last_composing_range_follows_cluster_boundaries() {
+        for (text, expected) in [
+            ("", None),
+            ("abc", None),
+            ("\0\u{301}", None),
+            ("\r\n", None),
+            ("\u{600}a", None),
+            ("e\u{301}x", Some(1..3)),
+            ("β\u{308}\u{333}:β", Some(4..6)),
+            ("\u{301}\u{308}x", Some(2..4)),
+            ("🇦🇽🇦🇽", Some(4..8)),
+            ("🧑\u{200d}🌾!", Some(7..11)),
+            ("🧑\u{301}\u{200d}🌾!", Some(9..13)),
+            ("क्षx", Some(6..9)),
+            ("\u{94d}\u{93c}कx", Some(6..9)),
+            ("각x", Some(6..9)),
+            ("e\u{301}\0\u{308}", Some(1..3)),
+        ] {
+            assert_eq!(
+                last_composing_range(text.as_bytes(), false, |_| true),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
+
+    /// Invalid bytes retain their byte values and legacy sequences retain their widths.
+    #[test]
+    fn last_composing_range_preserves_native_bytes() {
+        for (input, expected) in [
+            (b"\xff\xcc\x81!".as_slice(), Some(1..3)),
+            (b"\xa9\xe2\x80\x8d\xf0\x9f\x98\x80", Some(4..8)),
+            (b"\xd8\x80\xff", Some(2..3)),
+            (b"\xd8\x80\xe2", Some(2..3)),
+            (b"\xe2\x82", None),
+            (b"e\xcc", None),
+            (b"\xc0\x80\xcc\x81", None),
+            (b"\xc1\xa1\xcc\x81", Some(2..4)),
+            (b"\xc0\x8d\xc0\x8a", Some(2..4)),
+            (b"\xed\xa0\x80\xcc\x81", Some(3..5)),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81", Some(6..8)),
+        ] {
+            assert_eq!(
+                last_composing_range(input, false, |_| true),
+                expected,
+                "{input:x?}"
+            );
+        }
+    }
+
+    /// Arabic shaping applies only to the supported lam/alef pairs.
+    #[test]
+    fn last_composing_range_obeys_arabic_shaping() {
+        for alef in ['\u{622}', '\u{623}', '\u{625}', '\u{627}'] {
+            let text = format!("ل{alef}x");
+            assert_eq!(last_composing_range(text.as_bytes(), false, |_| true), None);
+            assert_eq!(
+                last_composing_range(text.as_bytes(), true, |_| true),
+                Some(2..4)
+            );
+            let text = format!("ب{alef}x");
+            assert_eq!(last_composing_range(text.as_bytes(), true, |_| true), None);
+        }
+    }
+
+    /// Unassigned native values use Other instead of reserved Control or emoji properties.
+    #[test]
+    fn last_composing_range_uses_supplied_assignment_properties() {
+        for (text, expected) in [
+            ("\u{2065}\u{301}x", 3..5),
+            ("\u{1f02c}\u{200d}🌾", 4..7),
+            ("\u{600}\u{2065}\u{301}", 5..7),
+        ] {
+            assert_eq!(
+                last_composing_range(text.as_bytes(), false, |value| {
+                    !matches!(value, 0x2065 | 0x1f02c)
+                }),
+                Some(expected),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// Long clusters preserve source offsets without a glyph-storage limit.
+    #[test]
+    fn last_composing_range_has_no_cluster_size_limit() {
+        let text = format!("🧑{}\u{200d}🌾!", "\u{301}".repeat(1024));
+        let end = text.len() - 1;
+        assert_eq!(
+            last_composing_range(text.as_bytes(), false, |_| true),
+            Some(end - 4..end)
+        );
+    }
 
     /// Leading-space decisions follow grapheme boundaries for marks, joiners, and bases.
     #[test]

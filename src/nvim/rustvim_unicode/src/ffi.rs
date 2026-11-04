@@ -17,6 +17,7 @@ use crate::graphemes::Cluster;
 use crate::graphemes::cluster_count;
 use crate::graphemes::combines_with_space;
 use crate::graphemes::head_offset;
+use crate::graphemes::last_composing_range;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
@@ -28,6 +29,8 @@ unsafe extern "C" {
     static mut p_arshape: c_int;
     /// Nonzero when the terminal handles bidirectional text.
     static mut p_tbidi: c_int;
+    /// Returns the native category; zero denotes an unassigned codepoint.
+    fn utf8proc_category(codepoint: c_int) -> c_int;
 }
 
 /// Byte distances returned by Neovim's C codepoint-boundary ABI.
@@ -51,6 +54,38 @@ pub extern "C" fn utf_iscomposing_first(codepoint: c_int) -> bool {
         .ok()
         .and_then(char::from_u32)
         .is_some_and(combines_with_space)
+}
+
+/// Returns the last composing component of a counted native cluster, or null.
+///
+/// Empty input and clusters without composing components return null. Raw NUL
+/// ends the scan; malformed sequences use the native one-byte recovery rule.
+///
+/// # Safety
+///
+/// For nonzero len, input must be non-null and readable for len immutable bytes
+/// in one allocation, with len <= isize::MAX. Native Arabic options must remain
+/// stable during the call. Zero len accesses neither input nor native options.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_last_composing_char(
+    input: *const c_char,
+    len: usize,
+) -> *const c_char {
+    if len == 0 {
+        return ptr::null();
+    }
+    // SAFETY: The caller provides one immutable allocation spanning len bytes.
+    let bytes = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
+    // SAFETY: The caller keeps native option storage stable throughout this scan.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    match last_composing_range(bytes, arabic_ligatures, |value| {
+        // SAFETY: Decoded values fit in 31 bits; utf8proc accepts any such value.
+        unsafe { utf8proc_category(value as c_int) != 0 }
+    }) {
+        // SAFETY: The helper returns a nonempty range within the borrowed input.
+        Some(range) => unsafe { input.add(range.start) },
+        None => ptr::null(),
+    }
 }
 
 /// Returns the encoded length through Neovim's existing C ABI.

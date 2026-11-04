@@ -50,6 +50,7 @@ mod tests {
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
     use rustvim_unicode::ffi::mb_ptr2char_adv;
+    use rustvim_unicode::ffi::utf_last_composing_char;
 
     use super::ffi;
 
@@ -204,6 +205,34 @@ mod tests {
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
+
+    /// The counted export returns a borrowed position and accepts null empty input.
+    #[test]
+    fn last_composing_export_returns_borrowed_positions() {
+        // SAFETY: Empty input returns before reading the pointer or native options.
+        assert!(unsafe { utf_last_composing_char(std::ptr::null(), 0) }.is_null());
+        for (input, offset) in [
+            ("🇦🇽!".as_bytes(), Some(4)),
+            ("🧑\u{200d}🌾!".as_bytes(), Some(7)),
+            ("क्ष!".as_bytes(), Some(6)),
+            ("\u{2065}\u{301}".as_bytes(), Some(3)),
+            ("\u{1f02c}\u{200d}🌾".as_bytes(), Some(4)),
+            (b"\xff\xcc\x81!", Some(1)),
+            (b"\xd8\x80\xe2", Some(2)),
+            (b"e\0\xcc\x81", None),
+            (b"abc", None),
+        ] {
+            // SAFETY: The exact input slice is readable and native options stay stable.
+            unsafe {
+                let expected =
+                    offset.map_or(std::ptr::null(), |offset| input.as_ptr().add(offset).cast());
+                assert_eq!(
+                    utf_last_composing_char(input.as_ptr().cast(), input.len()),
+                    expected
+                );
+            }
+        }
     }
 
     /// Returned values and advances distinguish clusters, codepoints, NULs, and bad bytes.
@@ -645,13 +674,14 @@ mod tests {
             }
             panic!("failed to protect the lookahead page");
         }
-        for (input, first, len, cells) in [
-            (b"e\xcc\x81".as_slice(), Ok(u32::from(b'e')), 3, 1),
+        for (input, first, len, cells, last_composing) in [
+            (b"e\xcc\x81".as_slice(), Ok(u32::from(b'e')), 3, 1, Some(1)),
             (
                 b"\xa9",
                 Err(DecodeError::InvalidLeadingByte { byte: 0xa9 }),
                 1,
                 4,
+                None,
             ),
             (
                 b"\xf0",
@@ -661,8 +691,9 @@ mod tests {
                 }),
                 1,
                 4,
+                None,
             ),
-            (b"e\xcc", Ok(u32::from(b'e')), 1, 1),
+            (b"e\xcc", Ok(u32::from(b'e')), 1, 1, None),
         ] {
             // SAFETY: This writable slice ends exactly at the protected page.
             let text = unsafe {
@@ -672,6 +703,16 @@ mod tests {
                 )
             };
             text.copy_from_slice(input);
+            // SAFETY: Both the counted input and any returned position stay
+            // inside this writable span, which ends at the inaccessible page.
+            unsafe {
+                let expected = last_composing
+                    .map_or(std::ptr::null(), |offset| text.as_ptr().add(offset).cast());
+                assert_eq!(
+                    utf_last_composing_char(text.as_ptr().cast(), text.len()),
+                    expected
+                );
+            }
             let cluster = super::first_cluster(text).unwrap();
             assert_eq!(
                 (
