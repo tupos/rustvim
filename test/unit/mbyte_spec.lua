@@ -573,6 +573,34 @@ describe('mbyte', function()
     -- stylua: ignore end
   end)
 
+  itp('grapheme Arabic joining follows arabicshape and termbidi', function()
+    -- itp runs this option-changing test in its own process.
+    for _, options in ipairs({
+      { arabicshape = false, termbidi = false, joins = false },
+      { arabicshape = true, termbidi = false, joins = true },
+      { arabicshape = false, termbidi = true, joins = false },
+      { arabicshape = true, termbidi = true, joins = false },
+    }) do
+      lib.p_arshape = options.arabicshape
+      lib.p_tbidi = options.termbidi
+      for _, alef in ipairs({
+        { 0x622, 'آ' },
+        { 0x623, 'أ' },
+        { 0x625, 'إ' },
+        { 0x627, 'ا' },
+      }) do
+        eq(false, lib.utf_iscomposing(0x628, alef[1], nil))
+        for _, stateful in ipairs({ false, true }) do
+          local state = stateful and ffi.new('GraphemeState[1]') or nil
+          eq(options.joins, lib.utf_iscomposing(0x644, alef[1], state))
+          state = stateful and ffi.new('GraphemeState[1]') or nil
+          eq(options.joins, lib.utf_composinglike(to_cstr('ل'), to_cstr(alef[2]), state))
+        end
+      end
+      eq(true, lib.utf_iscomposing(0x65, 0x301, nil))
+    end
+  end)
+
   describe('utf_fold', function()
     itp('does not crash with surrogates #30527', function()
       eq(0xddfb, lib.utf_fold(0xddfb)) -- low surrogate, invalid as a character

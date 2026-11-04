@@ -40,6 +40,7 @@ pub(crate) fn first_cluster(text: &[u8]) -> Option<ClusterInfo> {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::c_char;
     use std::ffi::c_int;
 
     use rustvim_unicode::decoding::DecodeError;
@@ -51,6 +52,149 @@ mod tests {
     use rustvim_unicode::ffi::mb_ptr2char_adv;
 
     use super::ffi;
+
+    unsafe extern "C" {
+        /// Queries the current native grapheme algorithm with its 32-bit state.
+        ///
+        /// # Safety
+        ///
+        /// A non-null state must be aligned, readable, and writable for one i32.
+        /// Native Arabic options must remain stable during the call.
+        fn utf_iscomposing(first: c_int, second: c_int, state: *mut i32) -> bool;
+
+        /// Queries the native byte-pointer algorithm, including its ASCII shortcut.
+        ///
+        /// # Safety
+        ///
+        /// Both pointers must expose one complete sequence or its first invalid
+        /// continuation. A non-null state must be aligned, readable, and writable
+        /// for one i32.
+        /// Native Arabic options and the input bytes must remain stable.
+        fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Stateful and null-state calls retain their distinct emoji, flag, and Indic rules.
+    #[test]
+    fn native_grapheme_queries_preserve_context() {
+        for (text, stateful, stateless) in [
+            (
+                "e\u{301}漢",
+                [true, false].as_slice(),
+                [true, false].as_slice(),
+            ),
+            (
+                "🧑\u{301}\u{200d}🌾漢",
+                &[true, true, true, false],
+                &[true, true, false, false],
+            ),
+            ("🇦🇽🇦🇽", &[true, false, true], &[true, true, true]),
+            ("क्ष漢", &[true, true, false], &[true, false, false]),
+            (
+                "\u{94d}\u{93c}क漢",
+                &[true, true, false],
+                &[true, false, false],
+            ),
+            ("각漢", &[true, true, false], &[true, true, false]),
+        ] {
+            let characters: Vec<_> = text.char_indices().collect();
+            assert_eq!(characters.len() - 1, stateful.len());
+            assert_eq!(stateful.len(), stateless.len());
+            let mut scalar_state = 0_i32;
+            let mut byte_state = 0_i32;
+            for (index, pair) in characters.windows(2).enumerate() {
+                let (first_offset, first) = pair[0];
+                let (second_offset, second) = pair[1];
+                // SAFETY: All pointers begin complete UTF-8 sequences, both states
+                // are aligned writable slots, and native options are not changed.
+                unsafe {
+                    assert_eq!(
+                        utf_iscomposing(first as c_int, second as c_int, &mut scalar_state),
+                        stateful[index],
+                        "{text:?} pair {index}"
+                    );
+                    assert_eq!(
+                        utf_composinglike(
+                            text.as_ptr().add(first_offset).cast(),
+                            text.as_ptr().add(second_offset).cast(),
+                            &mut byte_state
+                        ),
+                        stateful[index],
+                        "{text:?} pair {index}"
+                    );
+                    assert_eq!(scalar_state, byte_state, "{text:?} pair {index}");
+                    assert_eq!(
+                        utf_iscomposing(first as c_int, second as c_int, std::ptr::null_mut()),
+                        stateless[index],
+                        "{text:?} pair {index}"
+                    );
+                    assert_eq!(
+                        utf_composinglike(
+                            text.as_ptr().add(first_offset).cast(),
+                            text.as_ptr().add(second_offset).cast(),
+                            std::ptr::null_mut()
+                        ),
+                        stateless[index],
+                        "{text:?} pair {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Copying state preserves pending context independently of resetting the original.
+    #[test]
+    fn native_grapheme_state_can_resume_after_copy() {
+        for (prefix, next, continued, reset) in [
+            ([0x1f9d1, 0x301, 0x200d].as_slice(), 0x1f33e, true, false),
+            ([0x1f1e6, 0x1f1fd].as_slice(), 0x1f1e6, false, true),
+            ([0x915, 0x94d, 0x93c].as_slice(), 0x937, true, false),
+        ] {
+            let mut state = 0_i32;
+            for pair in prefix.windows(2) {
+                // SAFETY: The state slot is aligned and writable; options remain stable.
+                assert!(unsafe { utf_iscomposing(pair[0], pair[1], &mut state) });
+            }
+            let mut saved = state;
+            state = 0;
+            let first = *prefix.last().unwrap();
+            // SAFETY: Both state slots are independent, aligned, and writable.
+            unsafe {
+                assert_eq!(utf_iscomposing(first, next, &mut saved), continued);
+                assert_eq!(utf_iscomposing(first, next, &mut state), reset);
+            }
+        }
+    }
+
+    /// Raw ASCII bypasses state only in the pointer API; overlong ASCII still decodes.
+    #[test]
+    fn native_grapheme_pointer_query_preserves_ascii_shortcuts() {
+        let mut state = 0_i32;
+        // SAFETY: The scalar pair and aligned state slot satisfy the native ABI.
+        assert!(unsafe { utf_iscomposing(0x1f9d1, 0x200d, &mut state) });
+        let saved = state;
+        assert_ne!(saved, 0);
+        for (first, second) in [(c"\r", c"\n"), (c"\u{600}", c"a"), (c"\u{600}", c"")] {
+            // SAFETY: These strings expose complete sequences; state is writable.
+            assert!(!unsafe { utf_composinglike(first.as_ptr(), second.as_ptr(), &mut state) });
+            assert_eq!(state, saved);
+        }
+        let mut fresh = 0_i32;
+        // SAFETY: Native scalar queries accept these codepoints and writable state.
+        assert!(unsafe { utf_iscomposing(0x0d, 0x0a, &mut fresh) });
+        fresh = 0;
+        // SAFETY: A null state requests the documented stateless scalar behavior.
+        assert!(unsafe { utf_iscomposing(0x600, 0x61, std::ptr::null_mut()) });
+        let overlong_ascii = b"\xc1\xa1\0";
+        // SAFETY: Both complete encodings and the aligned state slot are readable.
+        assert!(unsafe {
+            utf_composinglike(
+                c"\u{600}".as_ptr(),
+                overlong_ascii.as_ptr().cast(),
+                &mut fresh,
+            )
+        });
+        assert_ne!(fresh, 0);
+    }
 
     /// Detects Unicode table mismatches when either native or Rust dependencies change.
     #[test]
