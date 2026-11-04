@@ -33,6 +33,12 @@ DLLEXPORT int utf_ptr2char(const char *p)
 /// Returns zero for NUL, one for malformed input, or the sequence width.
 DLLEXPORT int utf_ptr2len(const char *p)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT REAL_FATTR_NONNULL_ALL;
+/// Returns the first codepoint and advances past its cluster.
+/// A raw NUL returns zero without advancing.
+DLLEXPORT int mb_ptr2char_adv(const char **const pp) REAL_FATTR_NONNULL_ALL;
+/// Returns one codepoint and advances past its bytes; combining marks stay separate.
+/// A raw NUL returns zero without advancing.
+DLLEXPORT int mb_cptr2char_adv(const char **pp) REAL_FATTR_NONNULL_ALL;
 /// Returns the required width, including for incomplete bounded sequences.
 DLLEXPORT int utf_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;

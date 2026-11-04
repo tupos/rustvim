@@ -146,6 +146,49 @@ pub unsafe extern "C" fn utf_ptr2len(input: *const c_char) -> c_int {
     unsafe { decode_pointer(input.cast(), usize::MAX) }.map_or(1, |decoded| decoded.len as c_int)
 }
 
+/// Returns the first codepoint and advances the stored pointer past its cluster.
+///
+/// A raw NUL returns zero and leaves the stored pointer unchanged.
+///
+/// # Safety
+///
+/// input must be non-null, aligned, and readable and writable for one pointer.
+/// Its value must satisfy utfc_ptr2len(), including readable cluster lookahead.
+/// Source bytes must remain immutable while read, and Arabic options must remain stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_ptr2char_adv(input: *mut *const c_char) -> c_int {
+    // SAFETY: The caller supplies a readable, aligned pointer slot.
+    let current = unsafe { *input };
+    // SAFETY: The cluster's readable prefix includes its first sequence or invalid byte.
+    let value = unsafe { utf_ptr2char(current) };
+    // SAFETY: The caller supplies the cluster, its lookahead, and stable native options.
+    let len = unsafe { utfc_ptr2len(current) } as usize;
+    // SAFETY: len is the consumed readable prefix; the caller's pointer slot is writable.
+    unsafe { *input = current.add(len) };
+    value
+}
+
+/// Returns one codepoint and advances the stored pointer past its encoded bytes.
+///
+/// Combining marks remain separate. A raw NUL returns zero without advancing.
+///
+/// # Safety
+///
+/// input must be non-null, aligned, and readable and writable for one pointer.
+/// Its value must satisfy utf_ptr2char(). Source bytes must remain immutable while read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_cptr2char_adv(input: *mut *const c_char) -> c_int {
+    // SAFETY: The caller supplies a readable, aligned pointer slot.
+    let current = unsafe { *input };
+    // SAFETY: The caller supplies the first sequence or its first invalid continuation.
+    let value = unsafe { utf_ptr2char(current) };
+    // SAFETY: The same readable sequence satisfies the codepoint-length adapter.
+    let len = unsafe { utf_ptr2len(current) } as usize;
+    // SAFETY: len is within the readable input; the caller's pointer slot is writable.
+    unsafe { *input = current.add(len) };
+    value
+}
+
 /// Returns the required width, including for valid incomplete prefixes.
 ///
 /// # Safety

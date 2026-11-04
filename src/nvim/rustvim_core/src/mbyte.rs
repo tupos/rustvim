@@ -45,8 +45,10 @@ mod tests {
     use rustvim_unicode::decoding::DecodeError;
     use rustvim_unicode::ffi::mb_charlen;
     use rustvim_unicode::ffi::mb_charlen_len;
+    use rustvim_unicode::ffi::mb_cptr2char_adv;
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
+    use rustvim_unicode::ffi::mb_ptr2char_adv;
 
     use super::ffi;
 
@@ -58,6 +60,69 @@ mod tests {
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
+
+    /// Returned values and advances distinguish clusters, codepoints, NULs, and bad bytes.
+    #[test]
+    fn character_advance_exports_preserve_values_and_byte_counts() {
+        for (input, value, codepoint_len, cluster_len) in [
+            (b"a\0".as_slice(), 0x61, 1, 1),
+            (b"\0\xcc\x81", 0, 0, 0),
+            ("e\u{301}x\0".as_bytes(), 0x65, 1, 3),
+            ("\u{301}\u{308}x\0".as_bytes(), 0x301, 2, 4),
+            ("漢x\0".as_bytes(), 0x6f22, 3, 3),
+            ("🧑‍🌾x\0".as_bytes(), 0x1f9d1, 4, 11),
+            ("🇦🇽x\0".as_bytes(), 0x1f1e6, 4, 8),
+            ("क्षx\0".as_bytes(), 0x915, 3, 9),
+            ("각x\0".as_bytes(), 0x1100, 3, 9),
+            (b"\r\n\0", 0x0d, 1, 1),
+            (b"\xff\xcc\x81\0", 0xff, 1, 1),
+            (b"\x80\0", 0x80, 1, 1),
+            (b"\xe2\x82\0", 0xe2, 1, 1),
+            (b"\xe2A\0", 0xe2, 1, 1),
+            (b"\xd8\x80\xff\0", 0x600, 2, 3),
+            (b"\xc0\x80\xcc\x81\0", 0, 2, 2),
+            (b"\xc1\xa1\xcc\x81\0", 0x61, 2, 4),
+            (b"\xc0\x8d\xc0\x8a\0", 0x0d, 2, 4),
+            (b"\xc3\x83\0", 0xc3, 2, 2),
+            (b"\xed\xa0\x80\xcc\x81\0", 0xd800, 3, 5),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81\0", i32::MAX, 6, 8),
+        ] {
+            let base = input.as_ptr().cast();
+            let mut cursor = base;
+            // SAFETY: Each input is terminated at a readable NUL, and cursor is
+            // an aligned writable pointer slot separate from the immutable source.
+            unsafe {
+                assert_eq!(mb_ptr2char_adv(&mut cursor), value, "{input:x?}");
+                assert_eq!(cursor, base.add(cluster_len), "{input:x?}");
+                cursor = base;
+                assert_eq!(mb_cptr2char_adv(&mut cursor), value, "{input:x?}");
+                assert_eq!(cursor, base.add(codepoint_len), "{input:x?}");
+            }
+        }
+    }
+
+    /// Repeated reads use the updated pointer, and remain at NUL on later calls.
+    #[test]
+    fn character_advance_exports_support_successive_reads() {
+        let base = c"é漢".as_ptr();
+        let mut cursor = base;
+        for (value, offset) in [(0x65, 3), (0x6f22, 6), (0, 6), (0, 6)] {
+            // SAFETY: cursor remains inside the immutable terminated string;
+            // its stack slot is writable and every expected offset is in bounds.
+            unsafe {
+                assert_eq!(mb_ptr2char_adv(&mut cursor), value);
+                assert_eq!(cursor, base.add(offset));
+            }
+        }
+        cursor = base;
+        for (value, offset) in [(0x65, 1), (0x301, 3), (0x6f22, 6), (0, 6), (0, 6)] {
+            // SAFETY: Each preceding read leaves cursor within this terminated string.
+            unsafe {
+                assert_eq!(mb_cptr2char_adv(&mut cursor), value);
+                assert_eq!(cursor, base.add(offset));
+            }
+        }
     }
 
     /// Both adapters preserve cluster boundaries at every byte position.
@@ -291,10 +356,10 @@ mod tests {
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);
     }
 
-    /// Head and previous-cluster lookup respect a lower guard and an exact readable tail.
+    /// Unicode pointer adapters respect a lower guard and an exact readable tail.
     #[test]
     #[cfg(unix)]
-    fn head_and_previous_lookup_stay_inside_readable_pages() {
+    fn unicode_pointer_adapters_stay_inside_readable_pages() {
         // SAFETY: sysconf reads the fixed process page size.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         assert!(page_size > 0);
@@ -361,6 +426,38 @@ mod tests {
                             mb_prevptr(base, base.add(index + 1)),
                             base.add(index - expected)
                         );
+                    }
+                }
+            }
+        }
+        for (input, value, codepoint_len, cluster_len) in [
+            (b"\0".as_slice(), 0, 0, Some(0)),
+            ("漢".as_bytes(), 0x6f22, 3, None),
+            (b"e\xcc\x81\0", 0x65, 1, Some(3)),
+            (b"\xe2\0", 0xe2, 1, Some(1)),
+            (b"\x80", 0x80, 1, Some(1)),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf", i32::MAX, 6, None),
+        ] {
+            for padding in [0, page_size - input.len()] {
+                // SAFETY: This initialized span stays inside the writable middle page.
+                let text = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        mapping.cast::<u8>().add(page_size + padding),
+                        input.len(),
+                    )
+                };
+                text.copy_from_slice(input);
+                let base = text.as_ptr().cast();
+                let mut cursor = base;
+                // SAFETY: Each codepoint or its invalid continuation is readable.
+                // Only terminated strings and invalid first bytes request cluster lookup.
+                unsafe {
+                    assert_eq!(mb_cptr2char_adv(&mut cursor), value, "{input:x?}");
+                    assert_eq!(cursor, base.add(codepoint_len), "{input:x?}");
+                    if let Some(len) = cluster_len {
+                        cursor = base;
+                        assert_eq!(mb_ptr2char_adv(&mut cursor), value, "{input:x?}");
+                        assert_eq!(cursor, base.add(len), "{input:x?}");
                     }
                 }
             }

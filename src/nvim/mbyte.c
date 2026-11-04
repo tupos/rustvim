@@ -560,26 +560,6 @@ static int utf_safe_read_char_adv(const char **s, size_t *n)
   return -1;
 }
 
-// Get character at **pp and advance *pp to the next character.
-// Note: composing characters are skipped!
-int mb_ptr2char_adv(const char **const pp)
-  FUNC_ATTR_NONNULL_ALL
-{
-  int c = utf_ptr2char(*pp);
-  *pp += utfc_ptr2len(*pp);
-  return c;
-}
-
-// Get character at **pp and advance *pp to the next character.
-// Note: composing characters are returned as separate characters.
-int mb_cptr2char_adv(const char **pp)
-  FUNC_ATTR_NONNULL_ALL
-{
-  int c = utf_ptr2char(*pp);
-  *pp += utf_ptr2len(*pp);
-  return c;
-}
-
 /// Check if the character pointed to by "p2" is a composing character when it
 /// comes after "p1".
 ///
