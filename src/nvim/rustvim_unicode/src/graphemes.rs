@@ -76,10 +76,21 @@ pub fn has_composing_pair(
         return false;
     }
     let second = decode(tail).map_or(u32::from(tail[0]), |decoded| decoded.value);
-    if arabic_ligatures
-        && first.value == 0x0644
-        && matches!(second, 0x0622 | 0x0623 | 0x0625 | 0x0627)
-    {
+    codepoints_combine(first.value, second, arabic_ligatures, is_assigned)
+}
+
+/// Checks two decoded values using null-state pair rules.
+///
+/// ASCII has its Unicode properties here, including CR/LF and Prepend joins.
+/// Byte-oriented callers apply their raw-ASCII shortcut before calling this.
+/// Legacy non-scalar values and unassigned values use Other properties.
+pub fn codepoints_combine(
+    first: u32,
+    second: u32,
+    arabic_ligatures: bool,
+    is_assigned: impl Fn(u32) -> bool,
+) -> bool {
+    if arabic_ligatures && first == 0x0644 && matches!(second, 0x0622 | 0x0623 | 0x0625 | 0x0627) {
         return true;
     }
     let character = |value| {
@@ -89,7 +100,7 @@ pub fn has_composing_pair(
             '\u{fffd}'
         }
     };
-    let first = character(first.value);
+    let first = character(first);
     let second = character(second);
 
     // Legacy mode omits contextual Indic joining. Extended mode supplies the
@@ -411,12 +422,37 @@ mod tests {
     use super::breaks_without_context;
     use super::cluster_count;
     use super::cluster_len;
+    use super::codepoints_combine;
     use super::combines_with_space;
     use super::has_composing_pair;
     use super::head_offset;
     use super::last_composing_range;
     use crate::decoding::DecodeError;
     use crate::indexing::IndexOutOfBounds;
+
+    /// Decoded queries use Unicode ASCII properties and omit contextual joining.
+    #[test]
+    fn decoded_pairs_preserve_scalar_rules() {
+        for (first, second, expected) in [
+            (0x0d, 0x0a, true),
+            (0x600, 0x61, true),
+            (0x61, 0x62, false),
+            (0x61, 0x301, true),
+            (0x1f9d1, 0x200d, true),
+            (0x200d, 0x1f33e, false),
+            (0x1f1e6, 0x1f1fd, true),
+            (0x94d, 0x915, false),
+            (0xd800, 0x301, true),
+            (u32::MAX, 0x301, true),
+            (0x2065, 0x301, true),
+        ] {
+            assert_eq!(
+                codepoints_combine(first, second, false, |value| value != 0x2065),
+                expected,
+                "{first:#x}, {second:#x}"
+            );
+        }
+    }
 
     /// Pair queries keep ASCII shortcuts and omit context-sensitive Indic joining.
     #[test]

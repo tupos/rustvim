@@ -15,6 +15,7 @@ use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::graphemes::Cluster;
 use crate::graphemes::cluster_count;
+use crate::graphemes::codepoints_combine;
 use crate::graphemes::combines_with_space;
 use crate::graphemes::has_composing_pair;
 use crate::graphemes::head_offset;
@@ -55,6 +56,36 @@ pub extern "C" fn utf_iscomposing_first(codepoint: c_int) -> bool {
         .ok()
         .and_then(char::from_u32)
         .is_some_and(combines_with_space)
+}
+
+/// Checks two independently positioned native characters without earlier context.
+///
+/// Raw ASCII at second returns false before first or native options are read.
+/// The positions may overlap or belong to different allocations.
+///
+/// # Safety
+///
+/// Both pointers must be non-null and second must expose its first byte.
+/// If that byte is non-ASCII, both pointers must satisfy utf_ptr2char's
+/// readable-prefix requirements. Input bytes and native Arabic options must
+/// remain stable during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_composinglike_pair(
+    first: *const c_char,
+    second: *const c_char,
+) -> bool {
+    // SAFETY: The caller guarantees second's first byte is readable.
+    if unsafe { *second.cast::<u8>() } < 0x80 {
+        return false;
+    }
+    // SAFETY: Both characters satisfy utf_ptr2char's readable-prefix contract.
+    let (first, second) = unsafe { (utf_ptr2char(first) as u32, utf_ptr2char(second) as u32) };
+    // SAFETY: The caller keeps native option storage stable during this query.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    codepoints_combine(first, second, arabic_ligatures, |value| {
+        // SAFETY: Decoded values fit in 31 bits; utf8proc accepts any such value.
+        unsafe { utf8proc_category(value as c_int) != 0 }
+    })
 }
 
 /// Checks the first native pair using null-state composing rules.

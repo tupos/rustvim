@@ -50,6 +50,7 @@ mod tests {
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
     use rustvim_unicode::ffi::mb_ptr2char_adv;
+    use rustvim_unicode::ffi::utf_composinglike_pair;
     use rustvim_unicode::ffi::utf_has_composing_char;
     use rustvim_unicode::ffi::utf_last_composing_char;
 
@@ -206,6 +207,46 @@ mod tests {
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
+
+    /// Pair exports accept independent, overlapping, and nonadjacent positions.
+    #[test]
+    fn pair_export_preserves_independent_positions() {
+        for (first, second, expected) in [
+            (c"a", c"\u{301}", true),
+            (c"\u{94d}", c"क", false),
+            (c"🇦", c"🇽", true),
+            (c"\u{200d}", c"🌾", false),
+            (c"\u{600}", c"a", false),
+            (c"\u{2065}", c"\u{301}", true),
+            (c"", c"\u{301}", false),
+            (c"e", c"", false),
+        ] {
+            // SAFETY: Each literal exposes a complete, immutable terminated character.
+            assert_eq!(
+                unsafe { utf_composinglike_pair(first.as_ptr(), second.as_ptr()) },
+                expected
+            );
+        }
+        let input = c"ᄀaᅡ";
+        let overlong_ascii = b"\xc1\xa1\0";
+        let mark = c"\u{301}";
+        // SAFETY: The positions select complete sequences in immutable storage.
+        unsafe {
+            assert!(utf_composinglike_pair(
+                input.as_ptr(),
+                input.as_ptr().add(4)
+            ));
+            assert!(!utf_has_composing_char(
+                input.as_ptr(),
+                input.to_bytes().len()
+            ));
+            assert!(utf_composinglike_pair(mark.as_ptr(), mark.as_ptr()));
+            assert!(utf_composinglike_pair(
+                c"\u{600}".as_ptr(),
+                overlong_ascii.as_ptr().cast()
+            ));
+        }
     }
 
     /// The counted predicate preserves null-state decisions and accepts empty null input.
@@ -742,6 +783,12 @@ mod tests {
                     utf_has_composing_char(text.as_ptr().cast(), text.len()),
                     last_composing.is_some()
                 );
+                if let Some(offset) = last_composing {
+                    assert!(utf_composinglike_pair(
+                        text.as_ptr().cast(),
+                        text.as_ptr().add(offset).cast()
+                    ));
+                }
             }
             let cluster = super::first_cluster(text).unwrap();
             assert_eq!(
@@ -753,6 +800,18 @@ mod tests {
                 (first, len, cells),
                 "{input:x?}"
             );
+        }
+        // SAFETY: The second argument is ASCII, so the first pointer may refer
+        // to the inaccessible page. The final writable byte remains in this mapping.
+        unsafe {
+            assert!(!utf_composinglike_pair(
+                mapping.add(page_size).cast(),
+                c"a".as_ptr()
+            ));
+            let last = mapping.cast::<u8>().add(page_size - 1);
+            *last = 0xff;
+            assert!(utf_composinglike_pair(last.cast(), c"\u{301}".as_ptr()));
+            assert!(utf_composinglike_pair(c"\u{600}".as_ptr(), last.cast()));
         }
         // SAFETY: No borrowed input remains in use; release both mapped pages.
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);

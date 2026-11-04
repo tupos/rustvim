@@ -590,6 +590,7 @@ describe('mbyte', function()
         { 0x627, 'ا' },
       }) do
         eq(false, lib.utf_iscomposing(0x628, alef[1], nil))
+        eq(options.joins, lib.utf_composinglike_pair(to_cstr('ل'), to_cstr(alef[2])))
         for _, stateful in ipairs({ false, true }) do
           local state = stateful and ffi.new('GraphemeState[1]') or nil
           eq(options.joins, lib.utf_iscomposing(0x644, alef[1], state))
