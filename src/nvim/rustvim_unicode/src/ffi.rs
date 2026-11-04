@@ -381,6 +381,50 @@ pub unsafe extern "C" fn utf_head_off(base: *const c_char, input: *const c_char)
         .expect("the borrowed prefix contains the input position") as c_int
 }
 
+/// Returns the distance to the cluster's end, or zero at its first byte.
+///
+/// # Safety
+///
+/// input must satisfy utf_head_off() for base. When it lies inside a cluster,
+/// the cluster's start must also satisfy utfc_ptr2len(), including its readable
+/// tail and next candidate or NUL. Native Arabic options must remain stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_off_next(base: *const c_char, input: *const c_char) -> c_int {
+    // SAFETY: The caller provides the prefix and current sequence required by head lookup.
+    let backward = unsafe { utf_head_off(base, input) };
+    if backward == 0 {
+        return 0;
+    }
+    // SAFETY: The backward distance identifies the cluster's start in the same allocation.
+    let start = unsafe { input.offset(-(backward as isize)) };
+    // SAFETY: The caller supplies this cluster and its terminating candidate.
+    let len = unsafe { utfc_ptr2len(start) };
+    len - backward
+}
+
+/// Returns the previous cluster's start without crossing base.
+///
+/// An input at or before base is returned unchanged without accessing memory.
+///
+/// # Safety
+///
+/// When input is after base, both pointers must belong to the same allocation,
+/// and the byte before input must satisfy utf_head_off() for base. This can
+/// require readable bytes after input when it lies inside an encoded sequence.
+/// Native Arabic options must remain stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_prevptr(base: *mut c_char, input: *mut c_char) -> *mut c_char {
+    if input <= base {
+        return input;
+    }
+    // SAFETY: input follows base in the same allocation, so its preceding byte is readable.
+    let previous = unsafe { input.sub(1) };
+    // SAFETY: The caller supplies the preceding byte's prefix and containing sequence.
+    let backward = unsafe { utf_head_off(base, previous) };
+    // SAFETY: The returned distance stays within the caller's readable prefix.
+    unsafe { previous.offset(-(backward as isize)) }
+}
+
 /// Validates a native byte span or a NUL-terminated string.
 ///
 /// A null `end` stops at NUL; an explicit end includes embedded NUL bytes.

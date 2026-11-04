@@ -45,6 +45,8 @@ mod tests {
     use rustvim_unicode::decoding::DecodeError;
     use rustvim_unicode::ffi::mb_charlen;
     use rustvim_unicode::ffi::mb_charlen_len;
+    use rustvim_unicode::ffi::mb_off_next;
+    use rustvim_unicode::ffi::mb_prevptr;
 
     use super::ffi;
 
@@ -56,6 +58,116 @@ mod tests {
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
+
+    /// Both adapters preserve cluster boundaries at every byte position.
+    #[test]
+    fn navigation_exports_follow_cluster_boundaries() {
+        for (text, lengths) in [
+            ("abc", [1_usize, 1, 1].as_slice()),
+            ("e\u{301}漢", &[3, 3]),
+            ("🧑‍🌾!", &[11, 1]),
+            ("🇦🇽🇦", &[8, 4]),
+            ("क्षx", &[9, 1]),
+            ("\u{94d}\u{93c}कx", &[9, 1]),
+            ("각x", &[9, 1]),
+            ("\u{600}a", &[2, 1]),
+            ("\r\n", &[1, 1]),
+        ] {
+            let mut input = text.as_bytes().to_vec();
+            input.push(0);
+            let base = input.as_mut_ptr().cast();
+            let mut start = 0;
+            for &len in lengths {
+                for offset in 0..len {
+                    let index = start + offset;
+                    let expected_next = if offset == 0 { 0 } else { len - offset };
+                    // SAFETY: The string is terminated; all pointers and their prefixes
+                    // belong to this allocation, including the one-past cluster position.
+                    unsafe {
+                        assert_eq!(
+                            mb_off_next(base, base.add(index)),
+                            expected_next as i32,
+                            "{text:?} byte {index}"
+                        );
+                        assert_eq!(
+                            mb_prevptr(base, base.add(index + 1)),
+                            base.add(start),
+                            "{text:?} byte {index}"
+                        );
+                    }
+                }
+                start += len;
+            }
+            assert_eq!(start, text.len());
+            // SAFETY: The first byte and final NUL belong to this terminated allocation.
+            unsafe {
+                assert_eq!(mb_prevptr(base, base), base);
+                assert_eq!(mb_off_next(base, base.add(text.len())), 0);
+            }
+        }
+    }
+
+    /// Malformed bytes, embedded NULs, and legacy encodings retain native navigation rules.
+    #[test]
+    fn navigation_exports_preserve_native_recovery() {
+        for (input, next, previous) in [
+            (
+                b"\xff\xcc\x81\0".as_slice(),
+                [0, 0, 1, 0].as_slice(),
+                [0_usize, 1, 1, 3].as_slice(),
+            ),
+            (b"a\0\xcc\x81\0", &[0, 0, 0, 1, 0], &[0, 1, 2, 2, 4]),
+            (b"\xd8\x80\xff\0", &[0, 2, 0, 0], &[0, 0, 2, 3]),
+            (b"\xc0\x80\xcc\x81\0", &[0, 1, 0, 1, 0], &[0, 0, 2, 2, 4]),
+            (b"\xc0\x8d\xc0\x8a\0", &[0, 3, 0, 1, 0], &[0, 0, 2, 2, 4]),
+            (b"\xe2\x82\0", &[0, 0, 0], &[0, 1, 2]),
+            (
+                b"\xfd\xbf\xbf\xbf\xbf\xbf\0",
+                &[0, 5, 4, 3, 2, 1, 0],
+                &[0, 0, 0, 0, 0, 0, 6],
+            ),
+        ] {
+            let mut input = input.to_vec();
+            let base = input.as_mut_ptr().cast();
+            assert_eq!(input.len(), next.len());
+            assert_eq!(input.len(), previous.len());
+            for index in 0..input.len() {
+                // SAFETY: Every target and expected result belongs to the terminated
+                // allocation; the final previous-pointer argument is one-past its end.
+                unsafe {
+                    assert_eq!(
+                        mb_off_next(base, base.add(index)),
+                        next[index],
+                        "{input:x?} byte {index}"
+                    );
+                    assert_eq!(
+                        mb_prevptr(base, base.add(index + 1)),
+                        base.add(previous[index]),
+                        "{input:x?} byte {index}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Empty/reversed prefixes need no reads, and ASCII/NUL need no base pointer.
+    #[test]
+    fn navigation_exports_keep_no_read_fast_paths() {
+        let mut input = [b'a', 0];
+        let base = input.as_mut_ptr().cast();
+        // SAFETY: Equal/reversed addresses require no access; ASCII and NUL
+        // provide their single readable byte and never inspect the null base.
+        unsafe {
+            assert_eq!(
+                mb_prevptr(std::ptr::null_mut(), std::ptr::null_mut()),
+                std::ptr::null_mut()
+            );
+            assert_eq!(mb_prevptr(base, base), base);
+            assert_eq!(mb_prevptr(base.add(1), base), base);
+            assert_eq!(mb_off_next(std::ptr::null(), base), 0);
+            assert_eq!(mb_off_next(std::ptr::null(), base.add(1)), 0);
+        }
     }
 
     /// Nullable strings, empty strings, and nonpositive bounds return zero.
@@ -179,10 +291,10 @@ mod tests {
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 2) }, 0);
     }
 
-    /// Native head lookup respects both a lower guard and an exact readable tail.
+    /// Head and previous-cluster lookup respect a lower guard and an exact readable tail.
     #[test]
     #[cfg(unix)]
-    fn head_lookup_stays_inside_readable_pages() {
+    fn head_and_previous_lookup_stay_inside_readable_pages() {
         // SAFETY: sysconf reads the fixed process page size.
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         assert!(page_size > 0);
@@ -241,6 +353,15 @@ mod tests {
                         )
                     };
                     assert_eq!(actual as usize, expected, "{input:x?} byte {index}");
+                    // SAFETY: The argument may be one-past this readable span;
+                    // previous lookup reads only the preceding sequence and prefix.
+                    unsafe {
+                        let base = text.as_mut_ptr().cast();
+                        assert_eq!(
+                            mb_prevptr(base, base.add(index + 1)),
+                            base.add(index - expected)
+                        );
+                    }
                 }
             }
         }

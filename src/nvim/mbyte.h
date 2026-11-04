@@ -79,6 +79,12 @@ DLLEXPORT int mb_charlen_len(const char *str, int len)
 DLLEXPORT int utf_head_off(const char *base, const char *p)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(2);
 
+/// Returns the distance to the cluster's end, or zero at its first byte.
+DLLEXPORT int mb_off_next(const char *base, const char *p)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(2);
+/// Returns the previous cluster's start; p at or before line is unchanged.
+DLLEXPORT char *mb_prevptr(char *line, char *p) REAL_FATTR_PURE;
+
 /// Measures one cluster and returns its next decoded character.
 /// A leading NUL leaves cur unchanged and reports its escape width.
 DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;

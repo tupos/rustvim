@@ -1363,21 +1363,6 @@ void mb_copy_char(const char **const fp, char **const tp)
   *fp += l;
 }
 
-/// Return the offset from "p" to the first byte of a character.  When "p" is
-/// at the start of a character 0 is returned, otherwise the offset to the next
-/// character.  Can start anywhere in a stream of bytes.
-int mb_off_next(const char *base, const char *p)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ARG(2)
-{
-  int head_off = utf_head_off(base, p);
-
-  if (head_off == 0) {
-    return 0;
-  }
-
-  return utfc_ptr2len(p - head_off) - head_off;
-}
-
 // Find the next illegal byte sequence.
 void utf_find_illegal(void)
 {
@@ -1483,18 +1468,6 @@ void mb_check_adjust_col(void *win_)
       win->w_cursor.coladd = 0;
     }
   }
-}
-
-/// @param line  start of the string
-///
-/// @return      a pointer to the character before "*p", if there is one.
-char *mb_prevptr(char *line, char *p)
-  FUNC_ATTR_PURE
-{
-  if (p > line) {
-    MB_PTR_BACK(line, p);
-  }
-  return p;
 }
 
 /// Try to unescape a multibyte character
