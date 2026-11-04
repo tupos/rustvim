@@ -67,9 +67,24 @@ describe('multibyte rendering', function()
         eq(prefix .. expected .. '!', api.nvim_get_current_line(), context .. ' x')
 
         api.nvim_set_current_line(prefix .. case.text)
-        feed('A<BS><Esc>')
+        feed('A<BS>')
         eq(prefix .. expected, api.nvim_get_current_line(), context .. ' Backspace')
+        eq({ 1, #prefix + #expected }, api.nvim_win_get_cursor(0), context .. ' Backspace cursor')
+        feed('<Esc>')
       end
+    end
+  end)
+
+  it('keeps pair-only Backspace cursor adjustment for a leading Indic linker', function()
+    command('set backspace=indent,eol,start')
+    local linker = fn.nr2char(0x94d)
+    for _, enabled in ipairs({ false, true }) do
+      api.nvim_set_option_value('delcombine', enabled, {})
+      api.nvim_set_current_line(linker .. 'क')
+      feed('A<BS>')
+      eq(enabled and linker or '', api.nvim_get_current_line())
+      eq({ 1, 0 }, api.nvim_win_get_cursor(0))
+      feed('<Esc>')
     end
   end)
 

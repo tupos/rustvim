@@ -50,6 +50,7 @@ mod tests {
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
     use rustvim_unicode::ffi::mb_ptr2char_adv;
+    use rustvim_unicode::ffi::utf_has_composing_char;
     use rustvim_unicode::ffi::utf_last_composing_char;
 
     use super::ffi;
@@ -205,6 +206,31 @@ mod tests {
             .expect("the native Unicode version is ASCII");
         let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
         assert_eq!(native, format!("{major}.{minor}.{patch}"));
+    }
+
+    /// The counted predicate preserves null-state decisions and accepts empty null input.
+    #[test]
+    fn composing_pair_export_preserves_native_decisions() {
+        // SAFETY: Empty input returns before reading the pointer or native options.
+        assert!(!unsafe { utf_has_composing_char(std::ptr::null(), 0) });
+        for (input, expected) in [
+            ("🇦🇽".as_bytes(), true),
+            ("🧑\u{200d}🌾".as_bytes(), true),
+            ("क्ष".as_bytes(), true),
+            ("\u{94d}क".as_bytes(), false),
+            ("\u{2065}\u{301}".as_bytes(), true),
+            (b"\xff\xcc\x81", true),
+            (b"\xd8\x80\xe2", true),
+            (b"e\xcc", false),
+            (b"e\0\xcc\x81", false),
+        ] {
+            // SAFETY: The exact input slice is readable and native options stay stable.
+            assert_eq!(
+                unsafe { utf_has_composing_char(input.as_ptr().cast(), input.len()) },
+                expected,
+                "{input:x?}"
+            );
+        }
     }
 
     /// The counted export returns a borrowed position and accepts null empty input.
@@ -711,6 +737,10 @@ mod tests {
                 assert_eq!(
                     utf_last_composing_char(text.as_ptr().cast(), text.len()),
                     expected
+                );
+                assert_eq!(
+                    utf_has_composing_char(text.as_ptr().cast(), text.len()),
+                    last_composing.is_some()
                 );
             }
             let cluster = super::first_cluster(text).unwrap();

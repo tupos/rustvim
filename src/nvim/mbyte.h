@@ -72,6 +72,10 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Checks whether the first pair combines under null-state rules.
+/// Reads at most len bytes; raw ASCII starts a new cluster.
+DLLEXPORT bool utf_has_composing_char(const char *p, size_t len) REAL_FATTR_PURE;
+
 /// Returns the last composing component of the first cluster, or NULL.
 /// Reads at most len bytes and stops at NUL; malformed bytes retain native recovery.
 DLLEXPORT const char *utf_last_composing_char(const char *p, size_t len) REAL_FATTR_PURE;

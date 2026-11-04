@@ -16,6 +16,7 @@ use crate::encoding::encoded_len;
 use crate::graphemes::Cluster;
 use crate::graphemes::cluster_count;
 use crate::graphemes::combines_with_space;
+use crate::graphemes::has_composing_pair;
 use crate::graphemes::head_offset;
 use crate::graphemes::last_composing_range;
 use crate::indexing::IndexEncoding;
@@ -54,6 +55,30 @@ pub extern "C" fn utf_iscomposing_first(codepoint: c_int) -> bool {
         .ok()
         .and_then(char::from_u32)
         .is_some_and(combines_with_space)
+}
+
+/// Checks the first native pair using null-state composing rules.
+///
+/// Empty input returns false. Only the first two codepoints are examined.
+///
+/// # Safety
+///
+/// For nonzero len, input must be non-null and readable for len immutable bytes
+/// in one allocation, with len <= isize::MAX. Native Arabic options must remain
+/// stable during the call. Zero len accesses neither input nor native options.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_has_composing_char(input: *const c_char, len: usize) -> bool {
+    if len == 0 {
+        return false;
+    }
+    // SAFETY: The caller provides one immutable allocation spanning len bytes.
+    let bytes = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
+    // SAFETY: The caller keeps native option storage stable during this query.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    has_composing_pair(bytes, arabic_ligatures, |value| {
+        // SAFETY: Decoded values fit in 31 bits; utf8proc accepts any such value.
+        unsafe { utf8proc_category(value as c_int) != 0 }
+    })
 }
 
 /// Returns the last composing component of a counted native cluster, or null.

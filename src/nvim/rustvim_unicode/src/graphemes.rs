@@ -47,6 +47,70 @@ pub fn cluster_len(input: &[u8], arabic_ligatures: bool) -> Result<usize, Decode
     Ok(cluster.len())
 }
 
+/// Checks whether the first two codepoints combine without earlier context.
+///
+/// Raw ASCII starts a new cluster; malformed sequences use their first byte's
+/// value and occupy one byte. Arabic joining follows arabic_ligatures.
+/// The property provider identifies assigned values, matching utf8proc's
+/// treatment of unassigned codepoints as Other.
+///
+/// This preserves null-state pair semantics: adjacent regional indicators join,
+/// but an Indic linker does not join a consonant through the contextual GB9c rule.
+pub fn has_composing_pair(
+    input: &[u8],
+    arabic_ligatures: bool,
+    is_assigned: impl Fn(u32) -> bool,
+) -> bool {
+    let Some(&first_byte) = input.first() else {
+        return false;
+    };
+    if first_byte == 0 {
+        return false;
+    }
+    let first = decode(input).unwrap_or(DecodedCodepoint {
+        value: u32::from(first_byte),
+        len: 1,
+    });
+    let tail = &input[first.len..];
+    if tail.first().is_none_or(|&byte| byte < 0x80) {
+        return false;
+    }
+    let second = decode(tail).map_or(u32::from(tail[0]), |decoded| decoded.value);
+    if arabic_ligatures
+        && first.value == 0x0644
+        && matches!(second, 0x0622 | 0x0623 | 0x0625 | 0x0627)
+    {
+        return true;
+    }
+    let character = |value| {
+        if is_assigned(value) {
+            grapheme_character(value)
+        } else {
+            '\u{fffd}'
+        }
+    };
+    let first = character(first.value);
+    let second = character(second);
+
+    // Legacy mode omits contextual Indic joining. Extended mode supplies the
+    // pair-local SpacingMark and Prepend rules, respecting control boundaries.
+    !pair_boundary(first, second, false)
+        || (!pair_boundary(first, second, true)
+            && (!pair_boundary(' ', second, true) || !pair_boundary(first, 'a', true)))
+}
+
+/// Resolves one complete pair using legacy or extended grapheme rules.
+fn pair_boundary(first: char, second: char, extended: bool) -> bool {
+    let mut bytes = [0; 8];
+    let before = first.encode_utf8(&mut bytes).len();
+    let after = second.encode_utf8(&mut bytes[before..]).len();
+    let text = std::str::from_utf8(&bytes[..before + after])
+        .expect("both codepoints were encoded as UTF-8");
+    GraphemeCursor::new(before, text.len(), extended)
+        .is_boundary(text, 0)
+        .expect("the complete pair supplies all earlier context")
+}
+
 /// Finds the last composing component of the first cluster.
 ///
 /// Returns None when the input is empty, starts with NUL, or has no composing
@@ -348,10 +412,77 @@ mod tests {
     use super::cluster_count;
     use super::cluster_len;
     use super::combines_with_space;
+    use super::has_composing_pair;
     use super::head_offset;
     use super::last_composing_range;
     use crate::decoding::DecodeError;
     use crate::indexing::IndexOutOfBounds;
+
+    /// Pair queries keep ASCII shortcuts and omit context-sensitive Indic joining.
+    #[test]
+    fn composing_pairs_follow_null_state_rules() {
+        for (text, expected) in [
+            ("", false),
+            ("\0\u{301}", false),
+            ("a", false),
+            ("ab", false),
+            ("e\u{301}\u{308}", true),
+            ("क\u{93e}", true),
+            ("\u{600}a", false),
+            ("\u{600}漢", true),
+            ("\u{600}\u{85}", false),
+            ("\u{85}\u{93e}", false),
+            ("\r\n", false),
+            ("क्ष", true),
+            ("\u{94d}क", false),
+            ("\u{11a3a}क", false),
+            ("🧑\u{200d}🌾", true),
+            ("\u{200d}🌾", false),
+            ("🇦🇽🇦", true),
+            ("각", true),
+        ] {
+            assert_eq!(
+                has_composing_pair(text.as_bytes(), false, |_| true),
+                expected,
+                "{text:?}"
+            );
+        }
+    }
+
+    /// Invalid bytes, legacy widths, and unassigned values retain native pair behavior.
+    #[test]
+    fn composing_pairs_preserve_native_recovery() {
+        for (input, expected) in [
+            (b"\xff\xcc\x81".as_slice(), true),
+            (b"\xd8\x80\xe2", true),
+            (b"\xe2\x82", false),
+            (b"e\xcc", false),
+            (b"\xc0\x80\xcc\x81", false),
+            (b"\xd8\x80\xc1\xa1", true),
+            (b"\xc0\x8d\xc0\x8a", true),
+            (b"\xed\xa0\x80\xcc\x81", true),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81", true),
+            ("\u{2065}\u{301}".as_bytes(), true),
+        ] {
+            assert_eq!(
+                has_composing_pair(input, false, |value| value != 0x2065),
+                expected,
+                "{input:x?}"
+            );
+        }
+    }
+
+    /// Arabic pairs depend on shaping and retain the supported alef variants.
+    #[test]
+    fn composing_pairs_follow_arabic_shaping() {
+        for alef in ['\u{622}', '\u{623}', '\u{625}', '\u{627}'] {
+            let text = format!("ل{alef}");
+            assert!(!has_composing_pair(text.as_bytes(), false, |_| true));
+            assert!(has_composing_pair(text.as_bytes(), true, |_| true));
+            let text = format!("ب{alef}");
+            assert!(!has_composing_pair(text.as_bytes(), true, |_| true));
+        }
+    }
 
     /// Selects only the last component of the first cluster under Neovim's rules.
     #[test]
