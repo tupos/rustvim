@@ -14,12 +14,18 @@ use crate::decoding::validate;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
 use crate::graphemes::Cluster;
+use crate::graphemes::arabic_combines;
 use crate::graphemes::cluster_count;
 use crate::graphemes::codepoints_combine;
 use crate::graphemes::combines_with_space;
 use crate::graphemes::has_composing_pair;
 use crate::graphemes::head_offset;
 use crate::graphemes::last_composing_range;
+use crate::graphemes::state::BoundaryClass;
+use crate::graphemes::state::BoundaryContext;
+use crate::graphemes::state::GraphemeState;
+use crate::graphemes::state::IndicClass;
+use crate::graphemes::state::Properties;
 use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
@@ -33,6 +39,247 @@ unsafe extern "C" {
     static mut p_tbidi: c_int;
     /// Returns the native category; zero denotes an unassigned codepoint.
     fn utf8proc_category(codepoint: c_int) -> c_int;
+    /// Copies boundary and Indic properties out of native bitfield storage.
+    fn rustvim_grapheme_properties(codepoint: c_int) -> NativeGraphemeProperties;
+}
+
+/// C representation of the two property bytes supplied by mbyte.c.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct NativeGraphemeProperties {
+    /// Native grapheme boundary class.
+    boundary: u8,
+    /// Native Indic conjunct role.
+    indic: u8,
+}
+
+/// A native grapheme property or packed state has an unsupported representation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum NativeGraphemeError {
+    /// The byte does not identify a supported Unicode boundary class.
+    #[error("invalid native grapheme boundary class {value}")]
+    BoundaryClass {
+        /// Unsupported native property tag.
+        value: u8,
+    },
+    /// The byte does not identify a Unicode Indic role.
+    #[error("invalid native Indic conjunct role {value}")]
+    IndicClass {
+        /// Unsupported native property tag.
+        value: u8,
+    },
+    /// The packed state contains bits outside the native context fields.
+    #[error("invalid native grapheme state {value:#x}")]
+    State {
+        /// Unsupported packed native state.
+        value: i32,
+    },
+}
+
+impl TryFrom<u8> for BoundaryClass {
+    type Error = NativeGraphemeError;
+
+    /// Decodes a native property tag, rejecting unknown and context-only values.
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        use BoundaryClass::*;
+
+        Ok(match value {
+            1 => Other,
+            2 => CarriageReturn,
+            3 => LineFeed,
+            4 => Control,
+            5 => Extend,
+            6 => HangulL,
+            7 => HangulV,
+            8 => HangulT,
+            9 => HangulLv,
+            10 => HangulLvt,
+            11 => RegionalIndicator,
+            12 => SpacingMark,
+            13 => Prepend,
+            14 => Zwj,
+            19 => ExtendedPictographic,
+            _ => return Err(NativeGraphemeError::BoundaryClass { value }),
+        })
+    }
+}
+
+impl From<BoundaryClass> for u8 {
+    /// Encodes a Unicode boundary class as its native property tag.
+    fn from(value: BoundaryClass) -> Self {
+        use BoundaryClass::*;
+
+        match value {
+            Other => 1,
+            CarriageReturn => 2,
+            LineFeed => 3,
+            Control => 4,
+            Extend => 5,
+            HangulL => 6,
+            HangulV => 7,
+            HangulT => 8,
+            HangulLv => 9,
+            HangulLvt => 10,
+            RegionalIndicator => 11,
+            SpacingMark => 12,
+            Prepend => 13,
+            Zwj => 14,
+            ExtendedPictographic => 19,
+        }
+    }
+}
+
+impl TryFrom<u8> for IndicClass {
+    type Error = NativeGraphemeError;
+
+    /// Decodes a native Indic tag, returning an error for unsupported values.
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::None),
+            1 => Ok(Self::Linker),
+            2 => Ok(Self::Consonant),
+            3 => Ok(Self::Extend),
+            _ => Err(NativeGraphemeError::IndicClass { value }),
+        }
+    }
+}
+
+impl From<IndicClass> for u8 {
+    /// Encodes a Unicode Indic role as its native property tag.
+    fn from(value: IndicClass) -> Self {
+        match value {
+            IndicClass::None => 0,
+            IndicClass::Linker => 1,
+            IndicClass::Consonant => 2,
+            IndicClass::Extend => 3,
+        }
+    }
+}
+
+impl TryFrom<NativeGraphemeProperties> for Properties {
+    type Error = NativeGraphemeError;
+
+    /// Validates both native property tags before constructing character properties.
+    fn try_from(value: NativeGraphemeProperties) -> Result<Self, Self::Error> {
+        Ok(Self {
+            boundary: value.boundary.try_into()?,
+            indic: value.indic.try_into()?,
+        })
+    }
+}
+
+impl TryFrom<i32> for GraphemeState {
+    type Error = NativeGraphemeError;
+
+    /// Restores scan context, rejecting unsupported tags and unused state bits.
+    fn try_from(value: i32) -> Result<Self, Self::Error> {
+        if value == 0 {
+            return Ok(Self::default());
+        }
+        // Native state uses one boundary byte followed by two Indic bits.
+        if value & !0x3ff != 0 {
+            return Err(NativeGraphemeError::State { value });
+        }
+        let previous = match value as u8 {
+            20 => BoundaryContext::EmojiJoiner,
+            boundary => BoundaryContext::Class(boundary.try_into()?),
+        };
+        Ok(Self {
+            previous: Some(previous),
+            indic: ((value >> 8) as u8).try_into()?,
+        })
+    }
+}
+
+impl From<GraphemeState> for i32 {
+    /// Packs scan context into the existing native state representation.
+    fn from(value: GraphemeState) -> Self {
+        let Some(previous) = value.previous else {
+            return 0;
+        };
+        let boundary = match previous {
+            BoundaryContext::Class(boundary) => u8::from(boundary),
+            BoundaryContext::EmojiJoiner => 20,
+        };
+        i32::from(boundary) | (i32::from(u8::from(value.indic)) << 8)
+    }
+}
+
+/// Copies immutable native property data into safe Rust types.
+fn grapheme_properties(value: i32) -> Properties {
+    // SAFETY: The native accessor accepts every signed value and retains no pointer.
+    let native = unsafe { rustvim_grapheme_properties(value as c_int) };
+    native
+        .try_into()
+        .expect("pinned native Unicode data supplies valid grapheme properties")
+}
+
+/// Converts optional C state storage into a typed query and stores its result.
+///
+/// # Safety
+///
+/// A non-null state must be aligned, readable, and writable for one i32 and
+/// contain zero or a state returned by a previous query. Exclude concurrent access.
+unsafe fn native_grapheme_query(first: i32, second: i32, state: *mut i32) -> bool {
+    let first = grapheme_properties(first);
+    let second = grapheme_properties(second);
+    if state.is_null() {
+        return GraphemeState::combines_without_context(first, second);
+    }
+    // SAFETY: The caller guarantees an initialized, aligned state slot.
+    let stored = unsafe { state.read() };
+    let mut context = GraphemeState::try_from(stored)
+        .expect("the caller supplies zero or a previously returned native state");
+    let combines = context.combines(first, second);
+    // SAFETY: The slot is writable, and encoding preserves its native representation.
+    unsafe { state.write(context.into()) };
+    combines
+}
+
+/// Checks decoded native values, optionally updating the existing 32-bit state.
+///
+/// Null state requests pair-local rules. Native Arabic shaping is applied after
+/// the Unicode state has been updated, including when the pair forms a boundary.
+///
+/// # Safety
+///
+/// A non-null state must be aligned, readable, and writable for one i32,
+/// contain zero or a state returned by a previous query, and exclude concurrent
+/// access. Native Arabic options must remain stable during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_iscomposing(first: c_int, second: c_int, state: *mut i32) -> bool {
+    // SAFETY: The caller provides valid optional native state storage.
+    if unsafe { native_grapheme_query(first as i32, second as i32, state) } {
+        return true;
+    }
+    // SAFETY: The caller keeps C-owned options stable for this synchronous query.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    arabic_combines(first as u32, second as u32, arabic_ligatures)
+}
+
+/// Checks native character pointers while retaining the stateful C ABI.
+///
+/// Raw ASCII at second returns false without reading first or changing state.
+///
+/// # Safety
+///
+/// Both pointers must be non-null and second must expose its first byte.
+/// For non-ASCII second, both pointers must satisfy utf_ptr2char(). A non-null
+/// state must be aligned, readable, and writable for one i32, contain zero or a
+/// previous query's state, and exclude concurrent access. Native Arabic options
+/// must remain stable during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_composinglike(
+    first: *const c_char,
+    second: *const c_char,
+    state: *mut i32,
+) -> bool {
+    // SAFETY: The caller guarantees second's first byte is readable.
+    if unsafe { *second.cast::<u8>() } < 0x80 {
+        return false;
+    }
+    // SAFETY: The caller provides both readable sequences and optional state storage.
+    unsafe { utf_iscomposing(utf_ptr2char(first), utf_ptr2char(second), state) }
 }
 
 /// Byte distances returned by Neovim's C codepoint-boundary ABI.
@@ -727,7 +974,13 @@ pub unsafe extern "C" fn mb_charlen_len(input: *const c_char, len: c_int) -> c_i
 /// Checks the C boundary's lengths, write limits, and terminator behavior.
 #[cfg(test)]
 mod tests {
+    use super::BoundaryClass;
     use super::CharBoundsOff;
+    use super::GraphemeState;
+    use super::IndicClass;
+    use super::NativeGraphemeError;
+    use super::NativeGraphemeProperties;
+    use super::Properties;
     use super::c_int;
     use super::codepoint_bounds;
     use super::mb_utf_index_to_bytes;
@@ -745,6 +998,49 @@ mod tests {
     use super::utf_ptr2len_len;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// Property conversions reject unknown tags instead of interpreting them as categories.
+    #[test]
+    fn native_grapheme_property_tags_are_checked() {
+        for value in [0, 15, 16, 17, 18, 20, u8::MAX] {
+            assert_eq!(
+                BoundaryClass::try_from(value),
+                Err(NativeGraphemeError::BoundaryClass { value })
+            );
+        }
+        for value in [4, 20, u8::MAX] {
+            assert_eq!(
+                IndicClass::try_from(value),
+                Err(NativeGraphemeError::IndicClass { value })
+            );
+        }
+        assert_eq!(
+            Properties::try_from(NativeGraphemeProperties {
+                boundary: 1,
+                indic: 4,
+            }),
+            Err(NativeGraphemeError::IndicClass { value: 4 })
+        );
+    }
+
+    /// Packed state conversions preserve context and reject bits outside its native fields.
+    #[test]
+    fn native_grapheme_state_conversions_preserve_and_validate_context() {
+        for stored in [0, 1, 0x13, 0x14, 0x105, 0x201, 0x314] {
+            let state = GraphemeState::try_from(stored).expect("valid native context");
+            assert_eq!(i32::from(state), stored);
+        }
+        for value in [-1, i32::MAX, 0x400, 0x1_0001] {
+            assert_eq!(
+                GraphemeState::try_from(value),
+                Err(NativeGraphemeError::State { value })
+            );
+        }
+        assert_eq!(
+            GraphemeState::try_from(0x100),
+            Err(NativeGraphemeError::BoundaryClass { value: 0 })
+        );
+    }
 
     /// The native predicate preserves ASCII fast paths and rejects non-scalar integers.
     #[test]

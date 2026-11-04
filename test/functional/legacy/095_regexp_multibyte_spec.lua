@@ -292,4 +292,22 @@ describe('regex with multi-byte', function()
       eq(case.expected, fn.matchstr(case.text, case.pattern), case.pattern)
     end
   end)
+
+  it('preserves stateful clusters beside quantifiers and escaped punctuation', function()
+    clear()
+    command('set regexpengine=1')
+    local zwj = fn.nr2char(0x200d)
+    for _, cluster in ipairs({ 'é̈', '🧑́' .. zwj .. '🌾', '🇦🇽🇧🇾', 'क्ष' }) do
+      local literal = 'x' .. cluster
+      local text = literal:rep(2)
+      for _, pattern in ipairs({
+        [[^\%(]] .. literal .. [[\)\+$]],
+        [[\v^(]] .. literal .. [[)+$]],
+      }) do
+        eq(text, fn.matchstr(text, pattern), pattern)
+      end
+      local pattern = [[^\%(]] .. literal .. [[\)\+\.$]]
+      eq(text .. '.', fn.matchstr(text .. '.', pattern), pattern)
+    end
+  end)
 end)

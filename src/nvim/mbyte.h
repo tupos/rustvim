@@ -72,6 +72,13 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Checks character pointers with optional native-compatible grapheme state.
+/// Raw ASCII at p2 returns false without changing state.
+DLLEXPORT bool utf_composinglike(const char *p1, const char *p2, GraphemeState *state)
+  REAL_FATTR_NONNULL_ARG(1, 2);
+/// Checks decoded values; NULL state selects pair-local rules.
+DLLEXPORT bool utf_iscomposing(int c1, int c2, GraphemeState *state);
+
 /// Checks two separately positioned characters using null-state rules.
 /// Raw ASCII at p2 returns false before p1 is read.
 DLLEXPORT bool utf_composinglike_pair(const char *p1, const char *p2)

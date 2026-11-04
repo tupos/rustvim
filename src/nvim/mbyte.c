@@ -508,6 +508,17 @@ schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
   return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
 }
 
+/// Supplies Unicode property data without making a boundary decision.
+GraphemeProperties rustvim_grapheme_properties(int c)
+  FUNC_ATTR_PURE
+{
+  const utf8proc_property_t *prop = utf8proc_get_property(c);
+  return (GraphemeProperties){
+    .boundary = (uint8_t)prop->boundclass,
+    .indic = (uint8_t)prop->indic_conjunct_break,
+  };
+}
+
 // Convert a UTF-8 byte sequence to a wide character.
 // String is assumed to be terminated by NUL or after "n" bytes, whichever
 // comes first.
@@ -559,50 +570,6 @@ static int utf_safe_read_char_adv(const char **s, size_t *n)
   // byte sequence is incomplete or illegal
   return -1;
 }
-
-/// Check if the character pointed to by "p2" is a composing character when it
-/// comes after "p1".
-///
-/// We use the definition in UAX#29 as implemented by utf8proc with the following
-/// exceptions:
-///
-/// - ASCII chars always begin a new cluster. This is a long assumed invariant
-///   in the code base and very useful for performance (we can exit early for ASCII
-///   all over the place, branch predictor go brrr in ASCII-only text).
-///   As of Unicode 15.1 this will only break BOUNDCLASS_UREPEND followed by ASCII,
-///   which should be exceedingly rare (these PREPEND chars are expected to be
-///   followed by multibyte chars within the same script family)
-///
-/// - When 'arabicshape' is active, some pairs of arabic letters "ab" is replaced with
-///   "c" taking one single cell, which behaves like a cluster.
-///
-/// @param "state" should be set to GRAPHEME_STATE_INIT before first call
-///        it is allowed to be null, but will then not handle some longer
-///        sequences, like ZWJ based emoji
-bool utf_composinglike(const char *p1, const char *p2, GraphemeState *state)
-  FUNC_ATTR_NONNULL_ARG(1, 2)
-{
-  if ((uint8_t)(*p2) < 128) {
-    return false;
-  }
-
-  int first = utf_ptr2char(p1);
-  int second = utf_ptr2char(p2);
-
-  if (!utf8proc_grapheme_break_stateful(first, second, state)) {
-    return true;
-  }
-
-  return arabic_combine(first, second);
-}
-
-/// same as utf_composinglike but operating on UCS-4 values
-bool utf_iscomposing(int c1, int c2, GraphemeState *state)
-{
-  return (!utf8proc_grapheme_break_stateful(c1, c2, state)
-          || arabic_combine(c1, c2));
-}
-
 
 /// Return true if "c" is a legacy composing UTF-8 character.
 ///

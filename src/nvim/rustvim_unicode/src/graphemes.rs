@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Stateful grapheme boundaries across successive character pairs.
+pub mod state;
+
 use std::ops::Range;
 
 use unicode_segmentation::GraphemeCursor;
@@ -90,7 +93,7 @@ pub fn codepoints_combine(
     arabic_ligatures: bool,
     is_assigned: impl Fn(u32) -> bool,
 ) -> bool {
-    if arabic_ligatures && first == 0x0644 && matches!(second, 0x0622 | 0x0623 | 0x0625 | 0x0627) {
+    if arabic_combines(first, second, arabic_ligatures) {
         return true;
     }
     let character = |value| {
@@ -108,6 +111,11 @@ pub fn codepoints_combine(
     !pair_boundary(first, second, false)
         || (!pair_boundary(first, second, true)
             && (!pair_boundary(' ', second, true) || !pair_boundary(first, 'a', true)))
+}
+
+/// Applies the editor's optional lam/alef ligature rule to decoded values.
+pub(crate) fn arabic_combines(first: u32, second: u32, enabled: bool) -> bool {
+    enabled && first == 0x0644 && matches!(second, 0x0622 | 0x0623 | 0x0625 | 0x0627)
 }
 
 /// Resolves one complete pair using legacy or extended grapheme rules.

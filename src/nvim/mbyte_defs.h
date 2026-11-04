@@ -86,6 +86,12 @@ typedef struct {
   int8_t end_off;    ///< Offset to one past the end byte of the codepoint.
 } CharBoundsOff;
 
+/// Native property bytes copied from utf8proc's bitfield representation.
+typedef struct {
+  uint8_t boundary;  ///< Grapheme boundary class.
+  uint8_t indic;     ///< Indic conjunct role.
+} GraphemeProperties;
+
 typedef utf8proc_int32_t GraphemeState;
 
 enum { UNICODE_INVALID = 0xFFFD, };

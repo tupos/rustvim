@@ -199,6 +199,26 @@ mod tests {
         assert_ne!(fresh, 0);
     }
 
+    /// The C state retains its low boundary byte and high Indic byte.
+    #[test]
+    fn grapheme_exports_preserve_native_state_encoding() {
+        for (first, second, combines, stored) in [
+            (0x1f9d1, 0x200d, true, 0x314),
+            (0x1f1e6, 0x1f1fd, true, 0x001),
+            (0x915, 0x94d, true, 0x105),
+            (0x94d, 0x915, true, 0x201),
+            (0x61, 0x1f9d1, false, 0x013),
+        ] {
+            let mut state = 0;
+            // SAFETY: State is an independent, aligned, initialized writable slot.
+            assert_eq!(
+                unsafe { utf_iscomposing(first, second, &mut state) },
+                combines
+            );
+            assert_eq!(state, stored);
+        }
+    }
+
     /// Detects Unicode table mismatches when either native or Rust dependencies change.
     #[test]
     fn native_unicode_version_matches_rust_graphemes() {
@@ -808,6 +828,13 @@ mod tests {
                 mapping.add(page_size).cast(),
                 c"a".as_ptr()
             ));
+            let mut state = 0x314;
+            assert!(!utf_composinglike(
+                mapping.add(page_size).cast(),
+                c"a".as_ptr(),
+                &mut state
+            ));
+            assert_eq!(state, 0x314);
             let last = mapping.cast::<u8>().add(page_size - 1);
             *last = 0xff;
             assert!(utf_composinglike_pair(last.cast(), c"\u{301}".as_ptr()));
