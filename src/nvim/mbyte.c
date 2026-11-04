@@ -70,11 +70,6 @@
 #include "nvim/types_defs.h"
 #include "nvim/vim_defs.h"
 
-struct interval {
-  int first;
-  int last;
-};
-
 // uncrustify:off
 #include "mbyte.c.generated.h"
 // uncrustify:on
@@ -597,93 +592,6 @@ bool utf_isalnum(int c)
   const utf8proc_property_t *prop = utf8proc_get_property(c);
   return prop->category >= UTF8PROC_CATEGORY_LU && prop->category <= UTF8PROC_CATEGORY_NO;
 }
-
-#ifdef __SSE2__
-
-# include <emmintrin.h>
-
-// Return true for characters that can be displayed in a normal way.
-// Only for characters of 0x100 and above!
-bool utf_printable(int c)
-  FUNC_ATTR_CONST
-{
-  if (c < 0x180B || c > 0xFFFF) {
-    return c != 0x70F;
-  }
-
-# define L(v) ((int16_t)((v) - 1))  // lower bound (exclusive)
-# define H(v) ((int16_t)(v))  // upper bound (inclusive)
-
-  // Boundaries of unprintable characters.
-  // Some values are negative when converted to int16_t.
-  // Ranges must not wrap around when converted to int16_t.
-  __m128i const lo = _mm_setr_epi16(L(0x180b), L(0x200b), L(0x202a), L(0x2060),
-                                    L(0xd800), L(0xfeff), L(0xfff9), L(0xfffe));
-
-  __m128i const hi = _mm_setr_epi16(H(0x180e), H(0x200f), H(0x202e), H(0x206f),
-                                    H(0xdfff), H(0xfeff), H(0xfffb), H(0xffff));
-
-# undef L
-# undef H
-
-  __m128i value = _mm_set1_epi16((int16_t)c);
-
-  // Using _mm_cmplt_epi16() is less optimal, since it would require
-  // swapping operands (sse2 only has cmpgt instruction),
-  // and only the second operand can be a memory location.
-
-  // Character is printable when it is above/below both bounds of each range
-  // (corresponding bits in both masks are equal).
-  return _mm_movemask_epi8(_mm_cmpgt_epi16(value, lo))
-         == _mm_movemask_epi8(_mm_cmpgt_epi16(value, hi));
-}
-
-#else
-
-// Return true if "c" is in "table".
-static bool intable(const struct interval *table, size_t n_items, int c)
-  FUNC_ATTR_CONST
-{
-  assert(n_items > 0);
-  // first quick check for Latin1 etc. characters
-  if (c < table[0].first) {
-    return false;
-  }
-
-  assert(n_items <= SIZE_MAX / 2);
-  // binary search in table
-  size_t bot = 0;
-  size_t top = n_items;
-  do {
-    size_t mid = (bot + top) >> 1;
-    if (table[mid].last < c) {
-      bot = mid + 1;
-    } else if (table[mid].first > c) {
-      top = mid;
-    } else {
-      return true;
-    }
-  } while (top > bot);
-  return false;
-}
-
-// Return true for characters that can be displayed in a normal way.
-// Only for characters of 0x100 and above!
-bool utf_printable(int c)
-  FUNC_ATTR_CONST
-{
-  // Sorted list of non-overlapping intervals.
-  // 0xd800-0xdfff is reserved for UTF-16, actually illegal.
-  static const struct interval nonprint[] = {
-    { 0x070f, 0x070f }, { 0x180b, 0x180e }, { 0x200b, 0x200f }, { 0x202a, 0x202e },
-    { 0x2060, 0x206f }, { 0xd800, 0xdfff }, { 0xfeff, 0xfeff }, { 0xfff9, 0xfffb },
-    { 0xfffe, 0xffff }
-  };
-
-  return !intable(nonprint, ARRAY_SIZE(nonprint), c);
-}
-
-#endif
 
 // Get class of a Unicode character.
 // 0: white space

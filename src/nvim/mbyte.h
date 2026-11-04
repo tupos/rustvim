@@ -72,6 +72,10 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Applies native printability ranges; callers handle ASCII classification.
+/// Legacy values outside the excluded ranges retain their native result.
+DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;
+
 /// Checks character pointers with optional native-compatible grapheme state.
 /// Raw ASCII at p2 returns false without changing state.
 DLLEXPORT bool utf_composinglike(const char *p1, const char *p2, GraphemeState *state)

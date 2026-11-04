@@ -57,6 +57,9 @@ mod tests {
     use super::ffi;
 
     unsafe extern "C" {
+        /// Applies the native printability ranges to any signed integer value.
+        safe fn utf_printable(value: c_int) -> bool;
+
         /// Queries the current native grapheme algorithm with its 32-bit state.
         ///
         /// # Safety
@@ -74,6 +77,18 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Every Unicode value has the same printability through the C ABI and scalar Rust policy.
+    #[test]
+    fn printability_export_matches_scalar_policy() {
+        for value in 0..=0x10ffff {
+            assert_eq!(
+                utf_printable(value),
+                rustvim_unicode::printability::scalar(value as u32),
+                "U+{value:04X}"
+            );
+        }
     }
 
     /// Stateful and null-state calls retain their distinct emoji, flag, and Indic rules.

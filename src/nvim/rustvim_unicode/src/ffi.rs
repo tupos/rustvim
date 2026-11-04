@@ -282,6 +282,43 @@ pub unsafe extern "C" fn utf_composinglike(
     unsafe { utf_iscomposing(utf_ptr2char(first), utf_ptr2char(second), state) }
 }
 
+/// Applies Neovim's printability policy through the existing C ABI.
+///
+/// ASCII is classified by the caller. Negative values and legacy values above
+/// Unicode retain the native result of true. SIMD only handles U+180B..=U+FFFF.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_printable(value: c_int) -> bool {
+    let value = value as u32;
+    if !(0x180b..=0xffff).contains(&value) {
+        return value != 0x070f;
+    }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: Runtime detection verifies AVX2 and its OS-managed register state.
+            return unsafe { crate::printability::x86::avx2(value as u16) };
+        }
+        if std::is_x86_feature_detected!("sse2") {
+            // SAFETY: Runtime detection verifies the SSE2 requirement of this kernel.
+            return unsafe { crate::printability::x86::sse2(value as u16) };
+        }
+        crate::printability::scalar(value)
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: This target's baseline guarantees NEON support.
+        unsafe { crate::printability::aarch64::neon(value as u16) }
+    }
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    {
+        crate::printability::scalar(value)
+    }
+}
+
 /// Byte distances returned by Neovim's C codepoint-boundary ABI.
 ///
 /// This layout stays at the FFI boundary; safe Rust returns a byte range.
@@ -998,6 +1035,157 @@ mod tests {
     use super::utf_ptr2len_len;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// Compares every BMP bit pattern, excluding U+070F handled by the entrypoint.
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
+    fn check_printability_kernel(check: impl Fn(u16) -> bool) {
+        for value in 0..=u16::MAX {
+            let expected = value == 0x070f || crate::printability::scalar(u32::from(value));
+            assert_eq!(check(value), expected, "U+{value:04X}");
+        }
+    }
+
+    /// NEON preserves all eight native intervals, including signed 16-bit boundaries.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[test]
+    fn neon_printability_matches_scalar() {
+        check_printability_kernel(|value| {
+            // SAFETY: This target's baseline guarantees NEON support.
+            unsafe { crate::printability::aarch64::neon(value) }
+        });
+    }
+
+    /// SSE2 preserves all native intervals on CPUs that support its instructions.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn sse2_printability_matches_scalar() {
+        if std::is_x86_feature_detected!("sse2") {
+            check_printability_kernel(|value| {
+                // SAFETY: Runtime detection verified SSE2 before entering this loop.
+                unsafe { crate::printability::x86::sse2(value) }
+            });
+        }
+    }
+
+    /// AVX2's combined comparison preserves both halves of the native interval mask.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_printability_matches_scalar() {
+        if std::is_x86_feature_detected!("avx2") {
+            check_printability_kernel(|value| {
+                // SAFETY: Runtime detection verified AVX2 and its OS-managed register state.
+                unsafe { crate::printability::x86::avx2(value) }
+            });
+        }
+    }
+
+    /// The exported predicate retains its result for legacy signed inputs.
+    #[test]
+    fn printability_export_preserves_signed_values() {
+        for value in [i32::MIN, -1, 0, 0x070f, 0xd800, 0x110000, i32::MAX] {
+            assert_eq!(
+                super::utf_printable(value),
+                crate::printability::scalar(value as u32),
+                "{value:#x}"
+            );
+        }
+    }
+
+    /// Measures a complete scalar entrypoint, retaining indirect-call overhead.
+    fn measure_printability(check: fn(i32) -> bool, input: &[i32]) -> f64 {
+        let check = std::hint::black_box(check);
+        let mut best = f64::INFINITY;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let mut printable = 0;
+            for _ in 0..100_000 {
+                for &value in input {
+                    printable += usize::from(check(std::hint::black_box(value)));
+                }
+            }
+            std::hint::black_box(printable);
+            let calls = 100_000 * input.len();
+            best = best.min(start.elapsed().as_nanos() as f64 / calls as f64);
+        }
+        best
+    }
+
+    /// Compares complete entrypoints on representative inputs when run manually in release mode.
+    #[test]
+    #[ignore = "manual release-mode benchmark; run with --ignored --nocapture"]
+    fn benchmark_printability_backends() {
+        for (name, input) in [
+            (
+                "mixed text",
+                [
+                    0x41, 0x3bb, 0x416, 0x4e2d, 0x6587, 0x1f9d1, 0x1f600, 0x10ffff,
+                ],
+            ),
+            (
+                "ordinary BMP",
+                [
+                    0x180a, 0x2000, 0x202f, 0x2070, 0x3000, 0x4e2d, 0x6587, 0xe000,
+                ],
+            ),
+            (
+                "excluded",
+                [
+                    0x70f, 0x180b, 0x200d, 0x202a, 0x2060, 0xd800, 0xfeff, 0xffff,
+                ],
+            ),
+            (
+                "boundaries",
+                [
+                    0x200a, 0x200b, 0x200f, 0x2010, 0xd7ff, 0xd800, 0xdfff, 0xe000,
+                ],
+            ),
+        ] {
+            println!(
+                "{name}: scalar {:.2} ns/call, dispatch {:.2} ns/call",
+                measure_printability(|value| crate::printability::scalar(value as u32), &input),
+                measure_printability(|value| super::utf_printable(value), &input),
+            );
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            {
+                if std::is_x86_feature_detected!("sse2") {
+                    println!(
+                        "{name}: SSE2 {:.2} ns/call",
+                        measure_printability(
+                            |value| {
+                                let value = value as u32;
+                                if !(0x180b..=0xffff).contains(&value) {
+                                    return value != 0x070f;
+                                }
+                                // SAFETY: Runtime detection verified SSE2 for every call in this measurement.
+                                unsafe { crate::printability::x86::sse2(value as u16) }
+                            },
+                            &input
+                        ),
+                    );
+                }
+                if std::is_x86_feature_detected!("avx2") {
+                    println!(
+                        "{name}: AVX2 {:.2} ns/call",
+                        measure_printability(
+                            |value| {
+                                let value = value as u32;
+                                if !(0x180b..=0xffff).contains(&value) {
+                                    return value != 0x070f;
+                                }
+                                // SAFETY: Runtime detection verified AVX2 and its OS-managed register state.
+                                unsafe { crate::printability::x86::avx2(value as u16) }
+                            },
+                            &input
+                        ),
+                    );
+                }
+            }
+        }
+    }
 
     /// Property conversions reject unknown tags instead of interpreting them as categories.
     #[test]
