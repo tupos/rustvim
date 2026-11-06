@@ -12,6 +12,7 @@ use unicode_segmentation::GraphemeIncomplete;
 /// Unicode data version used by the grapheme scanner.
 pub use unicode_segmentation::UNICODE_VERSION;
 
+use crate::classification::is_assigned;
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
@@ -54,16 +55,11 @@ pub fn cluster_len(input: &[u8], arabic_ligatures: bool) -> Result<usize, Decode
 ///
 /// Raw ASCII starts a new cluster; malformed sequences use their first byte's
 /// value and occupy one byte. Arabic joining follows arabic_ligatures.
-/// The property provider identifies assigned values, matching utf8proc's
-/// treatment of unassigned codepoints as Other.
+/// Unassigned codepoints use Other grapheme properties, preserving legacy behavior.
 ///
 /// This preserves null-state pair semantics: adjacent regional indicators join,
 /// but an Indic linker does not join a consonant through the contextual GB9c rule.
-pub fn has_composing_pair(
-    input: &[u8],
-    arabic_ligatures: bool,
-    is_assigned: impl Fn(u32) -> bool,
-) -> bool {
+pub fn has_composing_pair(input: &[u8], arabic_ligatures: bool) -> bool {
     let Some(&first_byte) = input.first() else {
         return false;
     };
@@ -79,7 +75,7 @@ pub fn has_composing_pair(
         return false;
     }
     let second = decode(tail).map_or(u32::from(tail[0]), |decoded| decoded.value);
-    codepoints_combine(first.value, second, arabic_ligatures, is_assigned)
+    codepoints_combine(first.value, second, arabic_ligatures)
 }
 
 /// Checks two decoded values using null-state pair rules.
@@ -87,24 +83,12 @@ pub fn has_composing_pair(
 /// ASCII has its Unicode properties here, including CR/LF and Prepend joins.
 /// Byte-oriented callers apply their raw-ASCII shortcut before calling this.
 /// Legacy non-scalar values and unassigned values use Other properties.
-pub fn codepoints_combine(
-    first: u32,
-    second: u32,
-    arabic_ligatures: bool,
-    is_assigned: impl Fn(u32) -> bool,
-) -> bool {
+pub fn codepoints_combine(first: u32, second: u32, arabic_ligatures: bool) -> bool {
     if arabic_combines(first, second, arabic_ligatures) {
         return true;
     }
-    let character = |value| {
-        if is_assigned(value) {
-            grapheme_character(value)
-        } else {
-            '\u{fffd}'
-        }
-    };
-    let first = character(first);
-    let second = character(second);
+    let first = assigned_grapheme_character(first);
+    let second = assigned_grapheme_character(second);
 
     // Legacy mode omits contextual Indic joining. Extended mode supplies the
     // pair-local SpacingMark and Prepend rules, respecting control boundaries.
@@ -139,13 +123,9 @@ fn pair_boundary(first: char, second: char, extended: bool) -> bool {
 /// Malformed or incomplete sequences consume one byte and use that byte's
 /// value for boundary decisions, including at the start of input. Legacy
 /// encodings keep their source widths. The returned range stays within input.
-/// The property provider identifies assigned codepoints: native utf8proc treats
-/// unassigned values as Other even where Unicode reserves Control or emoji ranges.
-pub fn last_composing_range(
-    input: &[u8],
-    arabic_ligatures: bool,
-    is_assigned: impl Fn(u32) -> bool,
-) -> Option<Range<usize>> {
+/// Unassigned values use Other properties even where Unicode reserves Control
+/// or emoji ranges.
+pub fn last_composing_range(input: &[u8], arabic_ligatures: bool) -> Option<Range<usize>> {
     let &first = input.first()?;
     if first == 0 {
         return None;
@@ -154,15 +134,8 @@ pub fn last_composing_range(
         value: u32::from(first),
         len: 1,
     });
-    let character = |value| {
-        if is_assigned(value) {
-            grapheme_character(value)
-        } else {
-            '\u{fffd}'
-        }
-    };
     let mut end = previous.len;
-    let mut utf8_len = character(previous.value).len_utf8();
+    let mut utf8_len = assigned_grapheme_character(previous.value).len_utf8();
     let mut last = None;
     while let Some(&byte) = input.get(end) {
         if byte < 0x80 {
@@ -172,7 +145,7 @@ pub fn last_composing_range(
             value: u32::from(byte),
             len: 1,
         });
-        let next_character = character(next.value);
+        let next_character = assigned_grapheme_character(next.value);
         let arabic_pair = arabic_ligatures
             && previous.value == 0x0644
             && matches!(next.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
@@ -181,7 +154,7 @@ pub fn last_composing_range(
             utf8_len,
             next_character,
             u32::from,
-            &character,
+            assigned_grapheme_character,
         ) && !arabic_pair
         {
             break;
@@ -365,6 +338,15 @@ pub(crate) fn grapheme_character(value: u32) -> char {
     char::from_u32(value).unwrap_or('\u{fffd}')
 }
 
+/// Maps unassigned and non-scalar values to U+FFFD for legacy boundary checks.
+///
+/// U+FFFD has Other grapheme properties, matching the native fallback.
+fn assigned_grapheme_character(value: u32) -> char {
+    char::from_u32(value)
+        .filter(|&character| is_assigned(character))
+        .unwrap_or('\u{fffd}')
+}
+
 /// Resolves a boundary using canonical UTF-8 chunks backed by stack storage.
 ///
 /// `prefix` is nonempty and contains accepted raw bytes. `utf8_len` is their length
@@ -453,9 +435,10 @@ mod tests {
             (0xd800, 0x301, true),
             (u32::MAX, 0x301, true),
             (0x2065, 0x301, true),
+            (0x600, 0x2065, true),
         ] {
             assert_eq!(
-                codepoints_combine(first, second, false, |value| value != 0x2065),
+                codepoints_combine(first, second, false),
                 expected,
                 "{first:#x}, {second:#x}"
             );
@@ -486,7 +469,7 @@ mod tests {
             ("각", true),
         ] {
             assert_eq!(
-                has_composing_pair(text.as_bytes(), false, |_| true),
+                has_composing_pair(text.as_bytes(), false),
                 expected,
                 "{text:?}"
             );
@@ -508,11 +491,7 @@ mod tests {
             (b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81", true),
             ("\u{2065}\u{301}".as_bytes(), true),
         ] {
-            assert_eq!(
-                has_composing_pair(input, false, |value| value != 0x2065),
-                expected,
-                "{input:x?}"
-            );
+            assert_eq!(has_composing_pair(input, false), expected, "{input:x?}");
         }
     }
 
@@ -521,10 +500,10 @@ mod tests {
     fn composing_pairs_follow_arabic_shaping() {
         for alef in ['\u{622}', '\u{623}', '\u{625}', '\u{627}'] {
             let text = format!("ل{alef}");
-            assert!(!has_composing_pair(text.as_bytes(), false, |_| true));
-            assert!(has_composing_pair(text.as_bytes(), true, |_| true));
+            assert!(!has_composing_pair(text.as_bytes(), false));
+            assert!(has_composing_pair(text.as_bytes(), true));
             let text = format!("ب{alef}");
-            assert!(!has_composing_pair(text.as_bytes(), true, |_| true));
+            assert!(!has_composing_pair(text.as_bytes(), true));
         }
     }
 
@@ -549,7 +528,7 @@ mod tests {
             ("e\u{301}\0\u{308}", Some(1..3)),
         ] {
             assert_eq!(
-                last_composing_range(text.as_bytes(), false, |_| true),
+                last_composing_range(text.as_bytes(), false),
                 expected,
                 "{text:?}"
             );
@@ -572,11 +551,7 @@ mod tests {
             (b"\xed\xa0\x80\xcc\x81", Some(3..5)),
             (b"\xfd\xbf\xbf\xbf\xbf\xbf\xcc\x81", Some(6..8)),
         ] {
-            assert_eq!(
-                last_composing_range(input, false, |_| true),
-                expected,
-                "{input:x?}"
-            );
+            assert_eq!(last_composing_range(input, false), expected, "{input:x?}");
         }
     }
 
@@ -585,28 +560,23 @@ mod tests {
     fn last_composing_range_obeys_arabic_shaping() {
         for alef in ['\u{622}', '\u{623}', '\u{625}', '\u{627}'] {
             let text = format!("ل{alef}x");
-            assert_eq!(last_composing_range(text.as_bytes(), false, |_| true), None);
-            assert_eq!(
-                last_composing_range(text.as_bytes(), true, |_| true),
-                Some(2..4)
-            );
+            assert_eq!(last_composing_range(text.as_bytes(), false), None);
+            assert_eq!(last_composing_range(text.as_bytes(), true), Some(2..4));
             let text = format!("ب{alef}x");
-            assert_eq!(last_composing_range(text.as_bytes(), true, |_| true), None);
+            assert_eq!(last_composing_range(text.as_bytes(), true), None);
         }
     }
 
     /// Unassigned native values use Other instead of reserved Control or emoji properties.
     #[test]
-    fn last_composing_range_uses_supplied_assignment_properties() {
+    fn last_composing_range_uses_unicode_assignment_properties() {
         for (text, expected) in [
             ("\u{2065}\u{301}x", 3..5),
             ("\u{1f02c}\u{200d}🌾", 4..7),
             ("\u{600}\u{2065}\u{301}", 5..7),
         ] {
             assert_eq!(
-                last_composing_range(text.as_bytes(), false, |value| {
-                    !matches!(value, 0x2065 | 0x1f02c)
-                }),
+                last_composing_range(text.as_bytes(), false),
                 Some(expected),
                 "{text:?}"
             );
@@ -619,7 +589,7 @@ mod tests {
         let text = format!("🧑{}\u{200d}🌾!", "\u{301}".repeat(1024));
         let end = text.len() - 1;
         assert_eq!(
-            last_composing_range(text.as_bytes(), false, |_| true),
+            last_composing_range(text.as_bytes(), false),
             Some(end - 4..end)
         );
     }

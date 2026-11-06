@@ -43,6 +43,7 @@ mod tests {
     use std::ffi::c_char;
     use std::ffi::c_int;
 
+    use rustvim_unicode::classification::is_assigned;
     use rustvim_unicode::decoding::DecodeError;
     use rustvim_unicode::ffi::mb_charlen;
     use rustvim_unicode::ffi::mb_charlen_len;
@@ -111,6 +112,20 @@ mod tests {
                 utf_isalnum(value),
                 (1..=11).contains(&category),
                 "alphanumeric U+{value:04X}"
+            );
+        }
+    }
+
+    /// Assignment for every scalar agrees with the pinned native Unicode category data.
+    #[test]
+    fn assignment_matches_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for character in (0..=0x10ffff).filter_map(char::from_u32) {
+            assert_eq!(
+                is_assigned(character),
+                utf8proc_category(character as c_int) != 0,
+                "U+{:04X}",
+                u32::from(character)
             );
         }
     }

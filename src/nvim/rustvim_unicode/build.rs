@@ -26,6 +26,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut generated = String::from("// Generated from Unicode 18.0.0; do not edit.\n");
     for (name, categories) in [
         ("LEGACY_COMPOSING", &["Mn", "Me"][..]),
+        ("UNASSIGNED", &["Cn"][..]),
         (
             "ALPHANUMERIC",
             &[

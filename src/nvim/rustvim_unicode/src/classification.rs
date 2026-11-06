@@ -1,4 +1,4 @@
-//! Unicode 18 category predicates used by legacy composing and environment names.
+//! Unicode 18 category predicates for grapheme compatibility and environment names.
 
 #![forbid(unsafe_code)]
 
@@ -29,6 +29,14 @@ pub fn is_alphanumeric(character: char) -> bool {
     }
 }
 
+/// Reports whether a scalar has a category other than Unassigned (Cn).
+///
+/// Controls, format characters, and private-use scalars count as assigned.
+/// Reserved and noncharacter codepoints do not.
+pub fn is_assigned(character: char) -> bool {
+    character.is_ascii() || !contains(data::UNASSIGNED, character)
+}
+
 /// Finds a scalar value in sorted, disjoint inclusive ranges.
 fn contains(ranges: &[RangeInclusive<u32>], character: char) -> bool {
     let value = u32::from(character);
@@ -43,6 +51,7 @@ mod tests {
     use super::contains;
     use super::data;
     use super::is_alphanumeric;
+    use super::is_assigned;
     use super::is_legacy_composing;
 
     /// Letters, marks, and numbers retain the distinct native category rules.
@@ -77,10 +86,38 @@ mod tests {
         }
     }
 
+    /// Assignment includes private-use and control scalars but excludes reserved values.
+    #[test]
+    fn assignment_preserves_unicode_categories() {
+        for character in [
+            '\0',
+            'A',
+            '\u{301}',
+            '\u{600}',
+            '\u{200d}',
+            '\u{e000}',
+            '\u{f0000}',
+            '\u{fffd}',
+            '🌾',
+        ] {
+            assert!(is_assigned(character), "{character:?}");
+        }
+        for character in [
+            '\u{378}',
+            '\u{2065}',
+            '\u{1f02c}',
+            '\u{fdd0}',
+            '\u{ffff}',
+            '\u{10ffff}',
+        ] {
+            assert!(!is_assigned(character), "{character:?}");
+        }
+    }
+
     /// Generated tables are ordered, merged, and recognize exact range boundaries.
     #[test]
     fn generated_ranges_have_exact_boundaries() {
-        for ranges in [data::LEGACY_COMPOSING, data::ALPHANUMERIC] {
+        for ranges in [data::LEGACY_COMPOSING, data::ALPHANUMERIC, data::UNASSIGNED] {
             assert!(!ranges.is_empty());
             for pair in ranges.windows(2) {
                 assert!(*pair[0].end() + 1 < *pair[1].start());

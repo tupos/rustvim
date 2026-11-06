@@ -37,8 +37,6 @@ unsafe extern "C" {
     static mut p_arshape: c_int;
     /// Nonzero when the terminal handles bidirectional text.
     static mut p_tbidi: c_int;
-    /// Returns the native category; zero denotes an unassigned codepoint.
-    fn utf8proc_category(codepoint: c_int) -> c_int;
     /// Copies boundary and Indic properties out of native bitfield storage.
     fn rustvim_grapheme_properties(codepoint: c_int) -> NativeGraphemeProperties;
 }
@@ -388,10 +386,7 @@ pub unsafe extern "C" fn utf_composinglike_pair(
     let (first, second) = unsafe { (utf_ptr2char(first) as u32, utf_ptr2char(second) as u32) };
     // SAFETY: The caller keeps native option storage stable during this query.
     let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
-    codepoints_combine(first, second, arabic_ligatures, |value| {
-        // SAFETY: Decoded values fit in 31 bits; utf8proc accepts any such value.
-        unsafe { utf8proc_category(value as c_int) != 0 }
-    })
+    codepoints_combine(first, second, arabic_ligatures)
 }
 
 /// Checks the first native pair using null-state composing rules.
@@ -412,10 +407,7 @@ pub unsafe extern "C" fn utf_has_composing_char(input: *const c_char, len: usize
     let bytes = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
     // SAFETY: The caller keeps native option storage stable during this query.
     let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
-    has_composing_pair(bytes, arabic_ligatures, |value| {
-        // SAFETY: Decoded values fit in 31 bits; utf8proc accepts any such value.
-        unsafe { utf8proc_category(value as c_int) != 0 }
-    })
+    has_composing_pair(bytes, arabic_ligatures)
 }
 
 /// Returns the last composing component of a counted native cluster, or null.
@@ -440,10 +432,7 @@ pub unsafe extern "C" fn utf_last_composing_char(
     let bytes = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
     // SAFETY: The caller keeps native option storage stable throughout this scan.
     let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
-    match last_composing_range(bytes, arabic_ligatures, |value| {
-        // SAFETY: Decoded values fit in 31 bits; utf8proc accepts any such value.
-        unsafe { utf8proc_category(value as c_int) != 0 }
-    }) {
+    match last_composing_range(bytes, arabic_ligatures) {
         // SAFETY: The helper returns a nonempty range within the borrowed input.
         Some(range) => unsafe { input.add(range.start) },
         None => ptr::null(),
