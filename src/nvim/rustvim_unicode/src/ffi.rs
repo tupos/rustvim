@@ -331,6 +331,28 @@ pub struct CharBoundsOff {
     pub end_off: i8,
 }
 
+/// Checks the legacy nonspacing/enclosing-mark categories through the C ABI.
+///
+/// Negative values, surrogates, and values above U+10FFFF return false.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_iscomposing_legacy(codepoint: c_int) -> bool {
+    u32::try_from(codepoint)
+        .ok()
+        .and_then(char::from_u32)
+        .is_some_and(crate::classification::is_legacy_composing)
+}
+
+/// Checks Unicode letter, mark, and number categories through the C ABI.
+///
+/// Negative values, surrogates, and values above U+10FFFF return false.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_isalnum(codepoint: c_int) -> bool {
+    u32::try_from(codepoint)
+        .ok()
+        .and_then(char::from_u32)
+        .is_some_and(crate::classification::is_alphanumeric)
+}
+
 /// Reports whether a native codepoint needs a leading display space.
 ///
 /// ASCII, negative values, surrogates, and values above Unicode's range return false.

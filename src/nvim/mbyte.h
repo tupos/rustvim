@@ -76,6 +76,12 @@ DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
 /// Legacy values outside the excluded ranges retain their native result.
 DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;
 
+/// Checks legacy composing categories Mn and Me; invalid codepoints return false.
+/// Retained for legacy regular-expression, spelling, and conversion behavior.
+DLLEXPORT bool utf_iscomposing_legacy(int c) REAL_FATTR_CONST;
+/// Checks all Unicode letter, mark, and number categories; invalid codepoints return false.
+DLLEXPORT bool utf_isalnum(int c) REAL_FATTR_CONST;
+
 /// Checks character pointers with optional native-compatible grapheme state.
 /// Raw ASCII at p2 returns false without changing state.
 DLLEXPORT bool utf_composinglike(const char *p1, const char *p2, GraphemeState *state)

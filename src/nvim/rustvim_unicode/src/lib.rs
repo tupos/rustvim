@@ -1,5 +1,7 @@
 //! Safe Unicode operations and Neovim-compatible byte handling.
 
+/// Unicode category predicates backed by vendored Unicode 18 data.
+pub mod classification;
 pub mod clusters;
 pub mod decoding;
 pub mod encoding;

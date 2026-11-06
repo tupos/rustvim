@@ -23,6 +23,22 @@ describe('vim.fn.environ()', function()
     eq('x/y-z', n.fn.bufname(n.fn.getqflist()[1].bufnr))
   end)
 
+  it('$VAR includes all mark and number categories and stops at symbols', function()
+    clear()
+    command('set isident=')
+    for _, suffix in ipairs({ '́', 'ः', '⃝', '٣', 'Ⅷ', '²' }) do
+      local name = 'NVIM_CATEGORY_' .. suffix
+      local value = 'value:' .. suffix
+      setenv(name, value)
+      eq(value, eval('$' .. name))
+      eq(1, exists('$' .. name))
+      eq(value .. '/file', n.fn.expand('$' .. name .. '/file'))
+    end
+    setenv('NVIM_CATEGORY_BASE', 'base')
+    setenv('NVIM_CATEGORY_BASE🌾', 'decoy')
+    eq('base🌾', n.fn.expand('$NVIM_CATEGORY_BASE🌾'))
+  end)
+
   it('exists() handles empty env variable', function()
     clear({ env = { EMPTY_VAR = '' } })
     eq(1, exists('$EMPTY_VAR'))

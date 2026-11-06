@@ -52,11 +52,16 @@ mod tests {
     use rustvim_unicode::ffi::mb_ptr2char_adv;
     use rustvim_unicode::ffi::utf_composinglike_pair;
     use rustvim_unicode::ffi::utf_has_composing_char;
+    use rustvim_unicode::ffi::utf_isalnum;
+    use rustvim_unicode::ffi::utf_iscomposing_legacy;
     use rustvim_unicode::ffi::utf_last_composing_char;
 
     use super::ffi;
 
     unsafe extern "C" {
+        /// Supplies the native Unicode category solely as a compatibility-test oracle.
+        safe fn utf8proc_category(value: c_int) -> c_int;
+
         /// Applies the native printability ranges to any signed integer value.
         safe fn utf_printable(value: c_int) -> bool;
 
@@ -88,6 +93,43 @@ mod tests {
                 rustvim_unicode::printability::scalar(value as u32),
                 "U+{value:04X}"
             );
+        }
+    }
+
+    /// Every Unicode codepoint preserves the existing category results through the C ABI.
+    #[test]
+    fn category_exports_match_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for value in 0..=0x10ffff {
+            let category = utf8proc_category(value);
+            assert_eq!(
+                utf_iscomposing_legacy(value),
+                matches!(category, 6 | 8),
+                "legacy composing U+{value:04X}"
+            );
+            assert_eq!(
+                utf_isalnum(value),
+                (1..=11).contains(&category),
+                "alphanumeric U+{value:04X}"
+            );
+        }
+    }
+
+    /// Native integer inputs outside the scalar range cannot acquire category membership.
+    #[test]
+    fn category_exports_reject_invalid_codepoints() {
+        for value in [
+            i32::MIN,
+            -1,
+            0xd800,
+            0xdbff,
+            0xdc00,
+            0xdfff,
+            0x110000,
+            i32::MAX,
+        ] {
+            assert!(!utf_iscomposing_legacy(value), "{value:#x}");
+            assert!(!utf_isalnum(value), "{value:#x}");
         }
     }
 
