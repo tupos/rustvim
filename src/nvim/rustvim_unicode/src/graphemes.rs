@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Generated Unicode properties used by the grapheme state machine.
+mod properties;
+
 /// Stateful grapheme boundaries across successive character pairs.
 pub mod state;
 

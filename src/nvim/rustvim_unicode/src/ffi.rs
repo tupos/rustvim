@@ -18,6 +18,7 @@ use crate::graphemes::arabic_combines;
 use crate::graphemes::cluster_count;
 use crate::graphemes::codepoints_combine;
 use crate::graphemes::combines_with_space;
+use crate::graphemes::grapheme_character;
 use crate::graphemes::has_composing_pair;
 use crate::graphemes::head_offset;
 use crate::graphemes::last_composing_range;
@@ -37,18 +38,6 @@ unsafe extern "C" {
     static mut p_arshape: c_int;
     /// Nonzero when the terminal handles bidirectional text.
     static mut p_tbidi: c_int;
-    /// Copies boundary and Indic properties out of native bitfield storage.
-    fn rustvim_grapheme_properties(codepoint: c_int) -> NativeGraphemeProperties;
-}
-
-/// C representation of the two property bytes supplied by mbyte.c.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct NativeGraphemeProperties {
-    /// Native grapheme boundary class.
-    boundary: u8,
-    /// Native Indic conjunct role.
-    indic: u8,
 }
 
 /// A native grapheme property or packed state has an unsupported representation.
@@ -154,18 +143,6 @@ impl From<IndicClass> for u8 {
     }
 }
 
-impl TryFrom<NativeGraphemeProperties> for Properties {
-    type Error = NativeGraphemeError;
-
-    /// Validates both native property tags before constructing character properties.
-    fn try_from(value: NativeGraphemeProperties) -> Result<Self, Self::Error> {
-        Ok(Self {
-            boundary: value.boundary.try_into()?,
-            indic: value.indic.try_into()?,
-        })
-    }
-}
-
 impl TryFrom<i32> for GraphemeState {
     type Error = NativeGraphemeError;
 
@@ -203,15 +180,6 @@ impl From<GraphemeState> for i32 {
     }
 }
 
-/// Copies immutable native property data into safe Rust types.
-fn grapheme_properties(value: i32) -> Properties {
-    // SAFETY: The native accessor accepts every signed value and retains no pointer.
-    let native = unsafe { rustvim_grapheme_properties(value as c_int) };
-    native
-        .try_into()
-        .expect("pinned native Unicode data supplies valid grapheme properties")
-}
-
 /// Converts optional C state storage into a typed query and stores its result.
 ///
 /// # Safety
@@ -219,8 +187,9 @@ fn grapheme_properties(value: i32) -> Properties {
 /// A non-null state must be aligned, readable, and writable for one i32 and
 /// contain zero or a state returned by a previous query. Exclude concurrent access.
 unsafe fn native_grapheme_query(first: i32, second: i32, state: *mut i32) -> bool {
-    let first = grapheme_properties(first);
-    let second = grapheme_properties(second);
+    // Invalid and legacy non-scalar values have U+FFFD's neutral properties.
+    let first = Properties::from(grapheme_character(first as u32));
+    let second = Properties::from(grapheme_character(second as u32));
     if state.is_null() {
         return GraphemeState::combines_without_context(first, second);
     }
@@ -1027,8 +996,6 @@ mod tests {
     use super::GraphemeState;
     use super::IndicClass;
     use super::NativeGraphemeError;
-    use super::NativeGraphemeProperties;
-    use super::Properties;
     use super::c_int;
     use super::codepoint_bounds;
     use super::mb_utf_index_to_bytes;
@@ -1213,13 +1180,6 @@ mod tests {
                 Err(NativeGraphemeError::IndicClass { value })
             );
         }
-        assert_eq!(
-            Properties::try_from(NativeGraphemeProperties {
-                boundary: 1,
-                indic: 4,
-            }),
-            Err(NativeGraphemeError::IndicClass { value: 4 })
-        );
     }
 
     /// Packed state conversions preserve context and reject bits outside its native fields.

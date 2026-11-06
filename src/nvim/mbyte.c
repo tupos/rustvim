@@ -503,17 +503,6 @@ schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
   return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
 }
 
-/// Supplies Unicode property data without making a boundary decision.
-GraphemeProperties rustvim_grapheme_properties(int c)
-  FUNC_ATTR_PURE
-{
-  const utf8proc_property_t *prop = utf8proc_get_property(c);
-  return (GraphemeProperties){
-    .boundary = (uint8_t)prop->boundclass,
-    .indic = (uint8_t)prop->indic_conjunct_break,
-  };
-}
-
 // Convert a UTF-8 byte sequence to a wide character.
 // String is assumed to be terminated by NUL or after "n" bytes, whichever
 // comes first.

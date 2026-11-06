@@ -60,6 +60,15 @@ mod tests {
     use super::ffi;
 
     unsafe extern "C" {
+        /// Supplies native grapheme decisions and packed properties as a test oracle.
+        ///
+        /// The reference keeps state storage aligned and writable for the call.
+        safe fn utf8proc_grapheme_break_stateful(
+            first: c_int,
+            second: c_int,
+            state: &mut i32,
+        ) -> bool;
+
         /// Supplies the native Unicode category solely as a compatibility-test oracle.
         safe fn utf8proc_category(value: c_int) -> c_int;
 
@@ -145,6 +154,22 @@ mod tests {
         ] {
             assert!(!utf_iscomposing_legacy(value), "{value:#x}");
             assert!(!utf_isalnum(value), "{value:#x}");
+        }
+    }
+
+    /// An ASCII base reveals each codepoint's boundary and Indic classes in packed state.
+    #[test]
+    fn grapheme_properties_match_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for value in (0..=0x10ffff).chain([i32::MIN, -1, 0x110000, i32::MAX]) {
+            let mut native_state = 0;
+            let expected = !utf8proc_grapheme_break_stateful(0x41, value, &mut native_state);
+            let mut rust_state = 0;
+            // SAFETY: The state is an aligned writable slot initialized to zero,
+            // and native Arabic options remain stable throughout this call.
+            let actual = unsafe { utf_iscomposing(0x41, value, &mut rust_state) };
+            assert_eq!(actual, expected, "boundary for {value:#x}");
+            assert_eq!(rust_state, native_state, "properties for {value:#x}");
         }
     }
 
