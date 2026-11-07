@@ -56,6 +56,7 @@ mod tests {
     use rustvim_unicode::ffi::utf_isalnum;
     use rustvim_unicode::ffi::utf_iscomposing_legacy;
     use rustvim_unicode::ffi::utf_last_composing_char;
+    use rustvim_unicode::width::WidthProperties;
 
     use super::ffi;
 
@@ -71,6 +72,12 @@ mod tests {
 
         /// Supplies the native Unicode category solely as a compatibility-test oracle.
         safe fn utf8proc_category(value: c_int) -> c_int;
+
+        /// Supplies the intrinsic native width for every signed integer input.
+        safe fn utf8proc_charwidth(value: c_int) -> c_int;
+
+        /// Supplies the native East Asian ambiguity flag for every signed integer input.
+        safe fn utf8proc_charwidth_ambiguous(value: c_int) -> bool;
 
         /// Applies the native printability ranges to any signed integer value.
         safe fn utf_printable(value: c_int) -> bool;
@@ -92,6 +99,27 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Both width properties match the pinned native data for every Unicode scalar.
+    #[test]
+    fn widths_match_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for character in (0..=0x10ffff).filter_map(char::from_u32) {
+            let actual = WidthProperties::from(character);
+            assert_eq!(
+                usize::from(actual.width),
+                utf8proc_charwidth(character as c_int) as usize,
+                "width U+{:04X}",
+                u32::from(character),
+            );
+            assert_eq!(
+                actual.ambiguous,
+                utf8proc_charwidth_ambiguous(character as c_int),
+                "ambiguity U+{:04X}",
+                u32::from(character),
+            );
+        }
     }
 
     /// Every Unicode value has the same printability through the C ABI and scalar Rust policy.

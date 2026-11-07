@@ -12,5 +12,7 @@ pub mod indexing;
 pub mod printability;
 /// Shared lookup structure for generated Unicode property blocks.
 mod tables;
+/// Intrinsic Unicode cell widths and East Asian ambiguity.
+pub mod width;
 /// Neovim word classes for Unicode scalars and buffer keyword membership.
 pub mod words;

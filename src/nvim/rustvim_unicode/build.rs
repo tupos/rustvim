@@ -1,4 +1,4 @@
-//! Generates category and grapheme tables from the vendored Unicode 18 data.
+//! Generates Unicode property and Neovim word-class tables from vendored data.
 
 #![forbid(unsafe_code)]
 
@@ -146,7 +146,57 @@ fn main() -> Result<(), Box<dyn Error>> {
         format!("WordClass::{group}")
     })?;
     fs::write(output.join("word_classes.rs"), generated)?;
+    fs::write(output.join("widths.rs"), width_table(&source)?)?;
     Ok(())
+}
+
+/// Generates intrinsic widths and ambiguity flags using the native Unicode rules.
+///
+/// Category defaults precede East Asian Width overrides. Nonspacing marks and
+/// compatibility exceptions follow those overrides; unassigned codepoints retain
+/// the native default record regardless of their East Asian Width property.
+fn width_table(categories: &str) -> Result<String, Box<dyn Error>> {
+    let path = "data/18.0.0/EastAsianWidth.txt";
+    let source = read_unicode_data(path, "# EastAsianWidth-18.0.0.txt")?;
+    let mut widths = vec![("Single", false); CODEPOINT_COUNT];
+    for range in property_ranges(
+        DATA_PATH,
+        categories,
+        &["Mn", "Mc", "Me", "Zl", "Zp", "Cc", "Cf", "Cs"],
+    )? {
+        widths[*range.start() as usize..=*range.end() as usize].fill(("Zero", false));
+    }
+    for (property, width, ambiguous) in [
+        ("W", "Double", false),
+        ("F", "Double", false),
+        ("Na", "Single", false),
+        ("H", "Single", false),
+        ("A", "Single", true),
+    ] {
+        for range in property_ranges(path, &source, &[property])? {
+            widths[*range.start() as usize..=*range.end() as usize].fill((width, ambiguous));
+        }
+    }
+    for range in property_ranges(DATA_PATH, categories, &["Mn"])? {
+        for value in &mut widths[*range.start() as usize..=*range.end() as usize] {
+            value.0 = "Zero";
+        }
+    }
+    // Soft hyphen occupies a cell; line and paragraph separators have zero width.
+    widths[0x00ad].0 = "Single";
+    widths[0x2028].0 = "Zero";
+    widths[0x2029].0 = "Zero";
+    for range in property_ranges(DATA_PATH, categories, &["Cn"])? {
+        widths[*range.start() as usize..=*range.end() as usize].fill(("Single", false));
+    }
+    block_table(
+        "WIDTHS",
+        "WidthProperties",
+        &widths,
+        |(width, ambiguous)| {
+            format!("WidthProperties {{ width: CellWidth::{width}, ambiguous: {ambiguous} }}")
+        },
+    )
 }
 
 /// Reads a table input and checks its identifying header and completion marker.
