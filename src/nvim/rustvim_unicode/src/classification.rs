@@ -2,10 +2,27 @@
 
 #![forbid(unsafe_code)]
 
-use std::ops::RangeInclusive;
+/// Category groups distinguish only the combinations used by these predicates.
+///
+/// Nonspacing and enclosing marks also count as alphanumeric. Keeping them in a
+/// separate group lets all three predicates share one generated lookup table.
+#[derive(Clone, Copy)]
+enum CategoryGroup {
+    /// Codepoints whose general category is Unassigned (Cn).
+    Unassigned,
+    /// Letters, spacing marks, and numbers.
+    Alphanumeric,
+    /// Nonspacing and enclosing marks (Mn and Me), also alphanumeric.
+    LegacyComposing,
+    /// Assigned codepoints outside the letter, mark, and number categories.
+    Other,
+}
 
 /// Tables generated at build time from the vendored Unicode category data.
 mod data {
+    use super::CategoryGroup;
+    use crate::tables::BlockTable;
+
     include!(concat!(env!("OUT_DIR"), "/categories.rs"));
 }
 
@@ -14,7 +31,11 @@ mod data {
 /// This preserves legacy composing rules used by regular expressions and spelling.
 /// Spacing marks, joiners, and emoji modifiers follow different grapheme rules.
 pub fn is_legacy_composing(character: char) -> bool {
-    !character.is_ascii() && contains(data::LEGACY_COMPOSING, character)
+    !character.is_ascii()
+        && matches!(
+            data::CATEGORIES.get(character),
+            CategoryGroup::LegacyComposing
+        )
 }
 
 /// Reports whether a character is a Unicode letter, mark, or number (L*, M*, N*).
@@ -25,7 +46,10 @@ pub fn is_alphanumeric(character: char) -> bool {
     if character.is_ascii() {
         character.is_ascii_alphanumeric()
     } else {
-        contains(data::ALPHANUMERIC, character)
+        matches!(
+            data::CATEGORIES.get(character),
+            CategoryGroup::Alphanumeric | CategoryGroup::LegacyComposing
+        )
     }
 }
 
@@ -34,22 +58,11 @@ pub fn is_alphanumeric(character: char) -> bool {
 /// Controls, format characters, and private-use scalars count as assigned.
 /// Reserved and noncharacter codepoints do not.
 pub fn is_assigned(character: char) -> bool {
-    character.is_ascii() || !contains(data::UNASSIGNED, character)
-}
-
-/// Finds a scalar value in sorted, disjoint inclusive ranges.
-fn contains(ranges: &[RangeInclusive<u32>], character: char) -> bool {
-    let value = u32::from(character);
-    let index = ranges.partition_point(|range| *range.end() < value);
-    ranges
-        .get(index)
-        .is_some_and(|range| range.contains(&value))
+    character.is_ascii() || !matches!(data::CATEGORIES.get(character), CategoryGroup::Unassigned)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::contains;
-    use super::data;
     use super::is_alphanumeric;
     use super::is_assigned;
     use super::is_legacy_composing;
@@ -114,26 +127,23 @@ mod tests {
         }
     }
 
-    /// Generated tables are ordered, merged, and recognize exact range boundaries.
+    /// Category and assignment changes at 256-codepoint block edges stay exact.
     #[test]
-    fn generated_ranges_have_exact_boundaries() {
-        for ranges in [data::LEGACY_COMPOSING, data::ALPHANUMERIC, data::UNASSIGNED] {
-            assert!(!ranges.is_empty());
-            for pair in ranges.windows(2) {
-                assert!(*pair[0].end() + 1 < *pair[1].start());
-            }
-            for range in ranges {
-                let first = char::from_u32(*range.start()).unwrap();
-                let last = char::from_u32(*range.end()).unwrap();
-                assert!(contains(ranges, first), "{first:?}");
-                assert!(contains(ranges, last), "{last:?}");
-                if let Some(before) = range.start().checked_sub(1).and_then(char::from_u32) {
-                    assert!(!contains(ranges, before), "{before:?}");
-                }
-                if let Some(after) = char::from_u32(range.end() + 1) {
-                    assert!(!contains(ranges, after), "{after:?}");
-                }
-            }
+    fn categories_cross_block_boundaries() {
+        for (character, composing, alphanumeric, assigned) in [
+            ('\u{2ff}', false, false, true),
+            ('\u{300}', true, true, true),
+            ('\u{ffff}', false, false, false),
+            ('\u{10000}', false, true, true),
+            ('\u{e00ff}', false, false, false),
+            ('\u{e0100}', true, true, true),
+            ('\u{10fffd}', false, false, true),
+            ('\u{10fffe}', false, false, false),
+            ('\u{10ffff}', false, false, false),
+        ] {
+            assert_eq!(is_legacy_composing(character), composing, "{character:?}");
+            assert_eq!(is_alphanumeric(character), alphanumeric, "{character:?}");
+            assert_eq!(is_assigned(character), assigned, "{character:?}");
         }
     }
 }

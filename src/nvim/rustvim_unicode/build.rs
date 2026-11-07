@@ -2,45 +2,51 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashMap;
 use std::env;
 use std::error::Error;
 use std::fmt::Write;
 use std::fs;
+use std::hash::Hash;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 /// Vendored Unicode category data, also tracked as a Cargo build input.
 const DATA_PATH: &str = "data/18.0.0/DerivedGeneralCategory.txt";
 
+/// Number of entries in each deduplicated Unicode block.
+const BLOCK_SIZE: usize = 256;
+
+/// Complete Unicode codepoint space, including surrogate codepoints.
+const CODEPOINT_COUNT: usize = 0x110000;
+
 /// Writes generated Unicode tables into Cargo's output directory.
 fn main() -> Result<(), Box<dyn Error>> {
     let source = read_unicode_data(DATA_PATH, "# DerivedGeneralCategory-18.0.0.txt")?;
 
-    let mut generated = String::from("// Generated from Unicode 18.0.0; do not edit.\n");
-    for (name, categories) in [
-        ("LEGACY_COMPOSING", &["Mn", "Me"][..]),
-        ("UNASSIGNED", &["Cn"][..]),
+    // More specific mark groups override the broader alphanumeric group.
+    let mut categories = vec!["Other"; CODEPOINT_COUNT];
+    for (group, names) in [
+        ("Unassigned", &["Cn"][..]),
         (
-            "ALPHANUMERIC",
+            "Alphanumeric",
             &[
                 "Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No",
             ][..],
         ),
+        ("LegacyComposing", &["Mn", "Me"][..]),
     ] {
-        writeln!(
-            generated,
-            "/// Generated Unicode 18.0.0 ranges for {}.",
-            categories.join(", ")
-        )?;
-        writeln!(
-            generated,
-            "pub(super) static {name}: &[std::ops::RangeInclusive<u32>] = &["
-        )?;
-        for range in property_ranges(DATA_PATH, &source, categories)? {
-            writeln!(generated, "    {:#x}..={:#x},", range.start(), range.end())?;
+        for range in property_ranges(DATA_PATH, &source, names)? {
+            categories[*range.start() as usize..=*range.end() as usize].fill(group);
         }
-        writeln!(generated, "];")?;
     }
+    let mut generated = String::from("// Generated from Unicode 18.0.0; do not edit.\n");
+    generated.push_str(&block_table(
+        "CATEGORIES",
+        "CategoryGroup",
+        &categories,
+        |group| format!("CategoryGroup::{group}"),
+    )?);
 
     let output = env::var_os("OUT_DIR").ok_or("Cargo must set OUT_DIR")?;
     let output = PathBuf::from(output);
@@ -53,7 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let emoji = read_unicode_data(emoji_path, "# Version: 18.0.0")?;
     let indic = read_unicode_data(indic_path, "# DerivedCoreProperties-18.0.0.txt")?;
 
-    let mut boundaries = vec!["Other"; 0x110000];
+    let mut boundaries = vec!["Other"; CODEPOINT_COUNT];
     for (property, variant) in [
         ("CR", "CarriageReturn"),
         ("LF", "LineFeed"),
@@ -82,7 +88,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let mut indic_roles = vec!["None"; 0x110000];
+    let mut indic_roles = vec!["None"; CODEPOINT_COUNT];
     for (property, variant) in [
         ("InCB; Linker", "Linker"),
         ("InCB; Consonant", "Consonant"),
@@ -93,18 +99,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
+    // Match the native provider: unassigned scalars always have default properties.
+    for range in property_ranges(DATA_PATH, &source, &["Cn"])? {
+        let range = *range.start() as usize..=*range.end() as usize;
+        boundaries[range.clone()].fill("Other");
+        indic_roles[range].fill("None");
+    }
+    let properties: Vec<_> = boundaries.into_iter().zip(indic_roles).collect();
     let mut generated = String::from("// Generated from Unicode 18.0.0; do not edit.\n");
-    generated.push_str(&property_table(
-        "BOUNDARY",
-        "BoundaryClass",
-        &boundaries,
-        "Other",
-    )?);
-    generated.push_str(&property_table(
-        "INDIC",
-        "IndicClass",
-        &indic_roles,
-        "None",
+    generated.push_str(&block_table(
+        "GRAPHEME_PROPERTIES",
+        "Properties",
+        &properties,
+        |(boundary, indic)| {
+            format!(
+                "Properties {{ boundary: BoundaryClass::{boundary}, indic: IndicClass::{indic} }}"
+            )
+        },
     )?);
     fs::write(output.join("grapheme_properties.rs"), generated)?;
     Ok(())
@@ -171,28 +182,71 @@ fn property_ranges(
     Ok(merged)
 }
 
-/// Emits non-default runs as a typed table consumed by the safe property lookup.
-fn property_table(
+/// Emits a two-level table with deterministic, deduplicated 256-codepoint blocks.
+///
+/// Block IDs follow first occurrence in codepoint order. Value constants keep
+/// generated source compact without adding another indirection to the lookup.
+fn block_table<T: Eq + Hash>(
     name: &str,
-    enum_name: &str,
-    values: &[&str],
-    default: &str,
+    type_name: &str,
+    values: &[T],
+    render: impl Fn(&T) -> String,
 ) -> Result<String, Box<dyn Error>> {
-    let mut generated = format!(
-        "/// Generated Unicode 18.0.0 {enum_name} ranges.\npub(super) static {name}: &[PropertyRange<{enum_name}>] = &[\n"
-    );
-    let mut start = 0;
-    for group in values.chunk_by(|first, second| first == second) {
-        let end = start + group.len() - 1;
-        let value = group[0];
-        if value != default {
-            writeln!(
-                generated,
-                "    PropertyRange {{ codepoints: {start:#x}..={end:#x}, value: {enum_name}::{value} }},"
-            )?;
-        }
-        start = end + 1;
+    if values.len() != CODEPOINT_COUNT {
+        return Err(format!("{name}: incomplete Unicode table").into());
     }
-    writeln!(generated, "];")?;
+
+    let mut block_ids = HashMap::new();
+    let mut blocks = Vec::new();
+    let mut indices = Vec::new();
+    for block in values.chunks_exact(BLOCK_SIZE) {
+        let next = u16::try_from(blocks.len())?;
+        let id = *block_ids.entry(block).or_insert_with(|| {
+            blocks.push(block);
+            next
+        });
+        indices.push(id);
+    }
+
+    let mut generated = String::new();
+    let mut value_ids = HashMap::new();
+    for &block in &blocks {
+        for value in block {
+            let next = value_ids.len();
+            if let std::collections::hash_map::Entry::Vacant(entry) = value_ids.entry(value) {
+                entry.insert(next);
+                writeln!(generated, "/// Generated Unicode property value.")?;
+                writeln!(
+                    generated,
+                    "const {name}_{next}: {type_name} = {};",
+                    render(value)
+                )?;
+            }
+        }
+    }
+    writeln!(
+        generated,
+        "/// Generated Unicode 18.0.0 deduplicated blocks."
+    )?;
+    writeln!(
+        generated,
+        "pub(super) static {name}: BlockTable<{type_name}> = BlockTable {{"
+    )?;
+    writeln!(generated, "    indices: &[")?;
+    for row in indices.chunks(16) {
+        for id in row {
+            write!(generated, "{id}, ")?;
+        }
+        writeln!(generated)?;
+    }
+    writeln!(generated, "    ],\n    blocks: &[")?;
+    for block in blocks {
+        write!(generated, "        [")?;
+        for value in block {
+            write!(generated, "{name}_{}, ", value_ids[value])?;
+        }
+        writeln!(generated, "],")?;
+    }
+    writeln!(generated, "    ],\n}};")?;
     Ok(generated)
 }

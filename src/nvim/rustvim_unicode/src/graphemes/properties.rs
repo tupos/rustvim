@@ -2,54 +2,26 @@
 
 #![forbid(unsafe_code)]
 
-use std::ops::RangeInclusive;
-
 use super::state::BoundaryClass;
 use super::state::IndicClass;
 use super::state::Properties;
-use crate::classification::is_assigned;
 
-/// One inclusive codepoint interval sharing the same Unicode property value.
-struct PropertyRange<T> {
-    /// Inclusive interval from the generated Unicode data.
-    codepoints: RangeInclusive<u32>,
-    /// Typed grapheme boundary class or Indic conjunct role.
-    value: T,
-}
-
-/// Typed tables generated from the vendored Unicode property files.
+/// Typed blocks generated from the vendored Unicode property files.
 mod data {
     use super::BoundaryClass;
     use super::IndicClass;
-    use super::PropertyRange;
+    use super::Properties;
+    use crate::tables::BlockTable;
 
     include!(concat!(env!("OUT_DIR"), "/grapheme_properties.rs"));
 }
 
 impl From<char> for Properties {
-    /// Looks up both properties, preserving native defaults for unassigned scalars.
+    /// Looks up both properties, including precomputed defaults for unassigned scalars.
+    #[inline]
     fn from(character: char) -> Self {
-        if !is_assigned(character) {
-            return Self {
-                boundary: BoundaryClass::Other,
-                indic: IndicClass::None,
-            };
-        }
-        Self {
-            boundary: lookup(data::BOUNDARY, character).unwrap_or(BoundaryClass::Other),
-            indic: lookup(data::INDIC, character).unwrap_or(IndicClass::None),
-        }
+        data::GRAPHEME_PROPERTIES.get(character)
     }
-}
-
-/// Finds a scalar's property in a sorted table of disjoint inclusive ranges.
-fn lookup<T: Copy>(ranges: &[PropertyRange<T>], character: char) -> Option<T> {
-    let value = u32::from(character);
-    let index = ranges.partition_point(|range| *range.codepoints.end() < value);
-    ranges
-        .get(index)
-        .filter(|range| range.codepoints.contains(&value))
-        .map(|range| range.value)
 }
 
 #[cfg(test)]
