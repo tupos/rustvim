@@ -118,10 +118,38 @@ fn main() -> Result<(), Box<dyn Error>> {
         },
     )?);
     fs::write(output.join("grapheme_properties.rs"), generated)?;
+
+    let word_path = "data/word_classes.txt";
+    let words = read_unicode_data(word_path, "# Neovim word classes")?;
+    let mut classes = vec!["Word"; CODEPOINT_COUNT];
+    for group in [
+        "Blank",
+        "Punctuation",
+        "Superscript",
+        "Subscript",
+        "Braille",
+        "Hiragana",
+        "Katakana",
+        "Ideograph",
+        "Hangul",
+    ] {
+        for range in property_ranges(word_path, &words, &[group])? {
+            classes[*range.start() as usize..=*range.end() as usize].fill(group);
+        }
+    }
+    for (class, (boundary, _)) in classes.iter_mut().zip(&properties) {
+        if matches!(*boundary, "ExtendedPictographic" | "RegionalIndicator") {
+            *class = "Emoji";
+        }
+    }
+    let generated = block_table("WORD_CLASSES", "WordClass", &classes, |group| {
+        format!("WordClass::{group}")
+    })?;
+    fs::write(output.join("word_classes.rs"), generated)?;
     Ok(())
 }
 
-/// Reads one pinned Unicode input and checks its version and completion marker.
+/// Reads a table input and checks its identifying header and completion marker.
 fn read_unicode_data(path: &str, header: &str) -> Result<String, Box<dyn Error>> {
     println!("cargo::rerun-if-changed={path}");
     let source = fs::read_to_string(path)?;
@@ -129,7 +157,7 @@ fn read_unicode_data(path: &str, header: &str) -> Result<String, Box<dyn Error>>
         return Err(format!("{path}: expected {header}").into());
     }
     if !matches!(source.lines().last(), Some("# EOF" | "#EOF")) {
-        return Err(format!("{path}: incomplete Unicode data").into());
+        return Err(format!("{path}: incomplete table data").into());
     }
     Ok(source)
 }

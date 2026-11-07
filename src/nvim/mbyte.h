@@ -76,6 +76,11 @@ DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
 /// Legacy values outside the excluded ranges retain their native result.
 DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;
 
+/// Returns Neovim's word class using the supplied buffer keyword bitmap.
+/// Negative values are punctuation; non-scalar positive values are ordinary words.
+/// chartab is read only for Latin-1 values other than NUL, tab, space, and NBSP.
+DLLEXPORT int utf_class_tab(int c, const uint64_t *chartab) REAL_FATTR_PURE;
+
 /// Checks legacy composing categories Mn and Me; invalid codepoints return false.
 /// Retained for legacy regular-expression, spelling, and conversion behavior.
 DLLEXPORT bool utf_iscomposing_legacy(int c) REAL_FATTR_CONST;

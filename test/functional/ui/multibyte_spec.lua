@@ -22,6 +22,69 @@ describe('multibyte rendering', function()
     screen = Screen.new(60, 6, { rgb = true })
   end)
 
+  it('preserves native Unicode word classes', function()
+    command('set iskeyword=@,48-57,_,192-255')
+    for _, case in ipairs({
+      { 0x20, 0 },
+      { 0xa0, 0 },
+      { 0x41, 2 },
+      { 0xe9, 2 },
+      { 0x37e, 1 },
+      { 0x1680, 0 },
+      { 0x200b, 0 },
+      { 0x203c, 3 },
+      { 0x2070, 0x2070 },
+      { 0x2080, 0x2080 },
+      { 0x2800, 0x2800 },
+      { 0x3040, 0x3040 },
+      { 0x30a0, 0x30a0 },
+      { 0x4e00, 0x4e00 },
+      { 0xac00, 0xac00 },
+      { 0x1f02c, 1 },
+      { 0x1f1e6, 3 },
+      { 0x1f600, 3 },
+      { 0x30000, 2 },
+    }) do
+      eq(case[2], fn.charclass(fn.nr2char(case[1])), string.format('U+%04X', case[1]))
+    end
+  end)
+
+  it('word motions distinguish script groups and emoji', function()
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'abcあア漢😀xyz' })
+    feed('gg0')
+    for _, column in ipairs({ 3, 6, 9, 12, 16 }) do
+      feed('w')
+      eq({ 1, column }, api.nvim_win_get_cursor(0))
+    end
+    for _, column in ipairs({ 12, 9, 6, 3, 0 }) do
+      feed('b')
+      eq({ 1, column }, api.nvim_win_get_cursor(0))
+    end
+  end)
+
+  it('word motions and keyword matching use the current buffer keyword table', function()
+    local first = api.nvim_get_current_buf()
+    local second = api.nvim_create_buf(true, false)
+    for _, buffer in ipairs({ first, second }) do
+      api.nvim_buf_set_lines(buffer, 0, -1, true, { 'foo-bar é-x' })
+    end
+    api.nvim_set_option_value('iskeyword', '@,192-255', { buf = first })
+    api.nvim_set_option_value('iskeyword', '@,192-255,-', { buf = second })
+
+    for _, case in ipairs({
+      { first, 1, 'foo', 3 },
+      { second, 2, 'foo-bar', 8 },
+      { first, 1, 'foo', 3 },
+    }) do
+      api.nvim_set_current_buf(case[1])
+      eq(case[2], fn.charclass('-'))
+      eq(2, fn.charclass('é'))
+      eq(case[3], fn.matchstr('foo-bar', [[\k\+]]))
+      feed('gg0w')
+      eq({ 1, case[4] }, api.nvim_win_get_cursor(0))
+    end
+  end)
+
   it('works with composed char at start of line', function()
     insert([[
       ̊

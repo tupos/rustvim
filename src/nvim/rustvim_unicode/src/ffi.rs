@@ -31,6 +31,7 @@ use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
 use crate::indexing::measure_prefix;
+use crate::words::WordClass;
 
 // Native option storage remains owned by the C option subsystem.
 unsafe extern "C" {
@@ -296,6 +297,67 @@ pub struct CharBoundsOff {
     pub begin_off: i8,
     /// Number of bytes to move forward to the byte after the codepoint.
     pub end_off: i8,
+}
+
+impl From<WordClass> for c_int {
+    /// Converts semantic word groups to the class numbers expected by native callers.
+    #[inline]
+    fn from(value: WordClass) -> Self {
+        match value {
+            WordClass::Blank => 0,
+            WordClass::Punctuation => 1,
+            WordClass::Word => 2,
+            WordClass::Emoji => 3,
+            WordClass::Superscript => 0x2070,
+            WordClass::Subscript => 0x2080,
+            WordClass::Braille => 0x2800,
+            WordClass::Hiragana => 0x3040,
+            WordClass::Katakana => 0x30a0,
+            WordClass::Ideograph => 0x4e00,
+            WordClass::Hangul => 0xac00,
+        }
+    }
+}
+
+/// Classifies a native codepoint with the supplied buffer keyword bitmap.
+///
+/// Negative values retain the punctuation class. Surrogates and values above
+/// U+10FFFF retain the ordinary word class.
+///
+/// # Safety
+///
+/// For Latin-1 values other than NUL, tab, space, and NBSP, chartab must point to
+/// an aligned, readable four-u64 bitmap that remains immutable during the call.
+/// Other inputs do not read chartab, which may therefore be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_class_tab(codepoint: c_int, chartab: *const u64) -> c_int {
+    let character = if let Ok(byte) = u8::try_from(codepoint) {
+        char::from(byte)
+    } else if let Some(character) = u32::try_from(codepoint).ok().and_then(char::from_u32) {
+        character
+    } else {
+        return if codepoint < 0 {
+            WordClass::Punctuation
+        } else {
+            WordClass::Word
+        }
+        .into();
+    };
+    let latin1_keyword =
+        if character <= '\u{ff}' && !matches!(character, '\0' | '\t' | ' ' | '\u{a0}') {
+            assert!(
+                !chartab.is_null(),
+                "Latin-1 classification requires a keyword bitmap"
+            );
+            let byte = character as u8;
+            // SAFETY: The caller supplies four readable aligned words. A Latin-1
+            // byte selects one of them; no pointer or reference escapes this call.
+            let word = unsafe { chartab.add(usize::from(byte / 64)).read() };
+            word & (1_u64 << (byte % 64)) != 0
+        } else {
+            false
+        };
+    crate::words::classify(character, latin1_keyword).into()
 }
 
 /// Checks the legacy nonspacing/enclosing-mark categories through the C ABI.
@@ -1004,6 +1066,7 @@ mod tests {
     use super::utf_byte2len;
     use super::utf_char2bytes;
     use super::utf_char2len;
+    use super::utf_class_tab;
     use super::utf_cp_bounds;
     use super::utf_cp_bounds_len;
     use super::utf_iscomposing_first;
@@ -1681,5 +1744,66 @@ mod tests {
             unsafe { read_cluster_len(input.as_ptr(), usize::MAX, false) } as usize,
             input.len() - 1
         );
+    }
+
+    /// Every Latin-1 bit position reaches the native keyword or punctuation class.
+    #[test]
+    fn word_class_adapter_reads_keyword_bitmap() {
+        for value in 1_usize..=255 {
+            if matches!(value, 9 | 32 | 160) {
+                continue;
+            }
+            let mut keywords = [0_u64; 4];
+            keywords[value / 64] = 1 << (value % 64);
+            // SAFETY: Both calls borrow the full initialized four-word bitmap.
+            assert_eq!(
+                unsafe { utf_class_tab(value as c_int, keywords.as_ptr()) },
+                2,
+                "{value:#x}"
+            );
+            keywords.fill(0);
+            // SAFETY: The initialized bitmap remains readable for this call.
+            assert_eq!(
+                unsafe { utf_class_tab(value as c_int, keywords.as_ptr()) },
+                1,
+                "{value:#x}"
+            );
+        }
+    }
+
+    /// Fixed blanks, Unicode groups, and legacy integers never access an unused bitmap.
+    #[test]
+    fn word_class_adapter_accepts_unused_null_bitmap() {
+        for (value, expected) in [
+            (i32::MIN, 1),
+            (-1, 1),
+            (0, 0),
+            (9, 0),
+            (32, 0),
+            (160, 0),
+            (0x100, 2),
+            (0x1680, 0),
+            (0x203c, 3),
+            (0x2070, 0x2070),
+            (0x2080, 0x2080),
+            (0x2800, 0x2800),
+            (0x3040, 0x3040),
+            (0x30a0, 0x30a0),
+            (0x4e00, 0x4e00),
+            (0xac00, 0xac00),
+            (0xd800, 2),
+            (0xdfff, 2),
+            (0x1f02c, 1),
+            (0x1f600, 3),
+            (0x110000, 2),
+            (i32::MAX, 2),
+        ] {
+            // SAFETY: These values select paths that never read the keyword bitmap.
+            assert_eq!(
+                unsafe { utf_class_tab(value, std::ptr::null()) },
+                expected,
+                "{value:#x}"
+            );
+        }
     }
 }

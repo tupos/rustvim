@@ -12,3 +12,5 @@ pub mod indexing;
 pub mod printability;
 /// Shared lookup structure for generated Unicode property blocks.
 mod tables;
+/// Neovim word classes for Unicode scalars and buffer keyword membership.
+pub mod words;
