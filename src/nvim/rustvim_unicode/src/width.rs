@@ -1,4 +1,4 @@
-//! Intrinsic Unicode 18 widths, preserving utf8proc's property semantics.
+//! Unicode 18 width properties and Neovim's character display policy.
 
 #![forbid(unsafe_code)]
 
@@ -61,6 +61,84 @@ impl From<char> for WidthProperties {
     }
 }
 
+/// A validated setcellwidths() entry can select only one or two cells.
+///
+/// Intrinsic CellWidth also permits zero, which is not a valid user override.
+/// Keeping the choices separate prevents a supplied override from hiding a base.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WidthOverride {
+    /// Display the character in one terminal cell.
+    Single,
+    /// Display the character in two terminal cells.
+    Double,
+}
+
+impl From<WidthOverride> for usize {
+    /// Returns the positive cell count selected by a user override.
+    fn from(width: WidthOverride) -> Self {
+        match width {
+            WidthOverride::Single => 1,
+            WidthOverride::Double => 2,
+        }
+    }
+}
+
+/// Editor options that affect an individual non-ASCII character's display width.
+///
+/// These are copied values; reading native settings belongs to the FFI boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WidthOptions {
+    /// Treat East Asian Ambiguous characters as double-width.
+    pub double_ambiguous: bool,
+    /// Promote eligible emoji above U+1EFFF to double-width.
+    pub emoji: bool,
+}
+
+/// Applies Neovim's utf_char2cells() policy to a decoded character value.
+///
+/// ASCII always occupies one cell here; callers handle ASCII escapes separately.
+/// C1 controls occupy four cells, and other excluded BMP values occupy six.
+/// Printability takes precedence over an override. Otherwise, a supplied user
+/// width precedes intrinsic width, ambiguous-width settings, and emoji promotion.
+/// Zero intrinsic width still occupies at least one cell as a standalone base.
+/// Legacy values beyond Unicode retain the one-cell fallback or a user override.
+pub fn character_cells(
+    value: u32,
+    options: WidthOptions,
+    override_width: Option<WidthOverride>,
+) -> usize {
+    if value < 0x80 {
+        return 1;
+    }
+    if value < 0xa0 {
+        return 4;
+    }
+    if !crate::printability::scalar(value) {
+        return 6;
+    }
+    if let Some(width) = override_width {
+        return width.into();
+    }
+    let Some(character) = char::from_u32(value) else {
+        return 1;
+    };
+    let properties = WidthProperties::from(character);
+    if properties.width == CellWidth::Double || (options.double_ambiguous && properties.ambiguous) {
+        return 2;
+    }
+    if options.emoji
+        && value >= 0x1f000
+        && !properties.ambiguous
+        && matches!(
+            Properties::from(character).boundary,
+            BoundaryClass::ExtendedPictographic | BoundaryClass::RegionalIndicator
+        )
+    {
+        return 2;
+    }
+    1
+}
+
 /// Reports whether the first character or an immediate VS16 can vary terminal width.
 ///
 /// This follows Neovim's ambiguity predicate: assigned ambiguous-width characters,
@@ -119,13 +197,131 @@ pub(crate) fn has_ambiguous_width_iter(input: impl Iterator<Item = u8>) -> bool 
         .all(|&expected| following.next() == Some(expected))
 }
 
-/// Checks category precedence, compatibility defaults, and block boundaries.
+/// Checks intrinsic properties, editor policy, compatibility defaults, and byte handling.
 #[cfg(test)]
 mod tests {
     use super::CellWidth::*;
+    use super::WidthOptions;
+    use super::WidthOverride;
     use super::WidthProperties;
+    use super::character_cells;
     use super::has_ambiguous_width;
     use super::has_ambiguous_width_iter;
+
+    /// Option combinations in single/noemoji, single/emoji, double/noemoji, double/emoji order.
+    const OPTIONS: [WidthOptions; 4] = [
+        WidthOptions {
+            double_ambiguous: false,
+            emoji: false,
+        },
+        WidthOptions {
+            double_ambiguous: false,
+            emoji: true,
+        },
+        WidthOptions {
+            double_ambiguous: true,
+            emoji: false,
+        },
+        WidthOptions {
+            double_ambiguous: true,
+            emoji: true,
+        },
+    ];
+
+    /// ASCII and unprintable values keep their caller-specific or escape widths.
+    #[test]
+    fn character_width_shortcuts_precede_overrides() {
+        for options in OPTIONS {
+            for value in 0..0x80 {
+                assert_eq!(
+                    character_cells(value, options, Some(WidthOverride::Double)),
+                    1,
+                    "ASCII {value:#x}, {options:?}",
+                );
+            }
+            for value in 0x80..0xa0 {
+                assert_eq!(
+                    character_cells(value, options, Some(WidthOverride::Single)),
+                    4,
+                    "C1 control {value:#x}, {options:?}",
+                );
+            }
+            for value in [
+                0x070f, 0x180b, 0x200b, 0x200d, 0x202a, 0x2060, 0xd800, 0xdfff, 0xfeff, 0xfff9,
+                0xfffe, 0xffff,
+            ] {
+                assert_eq!(
+                    character_cells(value, options, Some(WidthOverride::Double)),
+                    6,
+                    "excluded BMP value {value:#x}, {options:?}",
+                );
+            }
+        }
+    }
+
+    /// Ambiguity, emoji eligibility, and standalone combining marks retain native results.
+    #[test]
+    fn character_width_respects_option_combinations() {
+        for (character, expected) in [
+            ('\u{a0}', [1, 1, 1, 1]),
+            ('é', [1, 1, 2, 2]),
+            ('¡', [1, 1, 2, 2]),
+            ('\u{ad}', [1, 1, 2, 2]),
+            ('\u{301}', [1, 1, 2, 2]),
+            ('\u{903}', [1, 1, 1, 1]),
+            ('©', [1, 1, 1, 1]),
+            ('❤', [1, 1, 1, 1]),
+            ('🇦', [1, 2, 1, 2]),
+            ('🌡', [1, 2, 1, 2]),
+            ('🅰', [1, 1, 2, 2]),
+            ('界', [2, 2, 2, 2]),
+            ('🌾', [2, 2, 2, 2]),
+            ('\u{378}', [1, 1, 1, 1]),
+            ('\u{1f02c}', [1, 1, 1, 1]),
+        ] {
+            for (options, expected) in OPTIONS.into_iter().zip(expected) {
+                assert_eq!(
+                    character_cells(u32::from(character), options, None),
+                    expected,
+                    "{character:?}, {options:?}",
+                );
+            }
+        }
+    }
+
+    /// User widths precede Unicode width, ambiguous settings, and emoji promotion.
+    #[test]
+    fn character_width_overrides_precede_unicode_policy() {
+        for character in ['\u{a0}', '¡', '\u{ad}', '\u{301}', '🇦', '🌡', '界', '🌾'] {
+            for options in OPTIONS {
+                for (width, expected) in [(WidthOverride::Single, 1), (WidthOverride::Double, 2)] {
+                    assert_eq!(
+                        character_cells(u32::from(character), options, Some(width)),
+                        expected,
+                        "{character:?}, {options:?}, {width:?}",
+                    );
+                }
+            }
+        }
+    }
+
+    /// Positive legacy values stay printable and can still match user width overrides.
+    #[test]
+    fn character_width_preserves_legacy_values() {
+        for value in [0x110000, 0x1fffff, 0x200000, 0x7fffffff, u32::MAX] {
+            for options in OPTIONS {
+                assert_eq!(character_cells(value, options, None), 1);
+                assert_eq!(
+                    character_cells(value, options, Some(WidthOverride::Single)),
+                    1,
+                );
+                assert_eq!(
+                    character_cells(value, options, Some(WidthOverride::Double)),
+                    2,
+                );
+            }
+        }
+    }
 
     /// Category defaults and East Asian overrides retain their native precedence.
     #[test]
