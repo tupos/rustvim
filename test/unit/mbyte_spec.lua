@@ -53,6 +53,28 @@ describe('mbyte', function()
     end)
   end)
 
+  describe('utf_ambiguous_width', function()
+    itp('preserves ambiguity, emoji, and immediate VS16 handling', function()
+      local vs16 = to_string({ 0xef, 0xb8, 0x8f })
+      for index, case in ipairs({
+        { '', false },
+        { 'A', false },
+        { '界', false },
+        { 'α', true },
+        { '©', true },
+        { '🌾', true },
+        { '🇦', true },
+        { 'A' .. vs16, true },
+        { 'Á' .. vs16, false },
+        { 'A\0' .. vs16, false },
+        { to_string({ 0xff }) .. vs16, true },
+        { to_string({ 0xf0 }) .. vs16, true },
+      }) do
+        eq(case[2], lib.utf_ambiguous_width(to_cstr(case[1])), 'case ' .. index)
+      end
+    end)
+  end)
+
   describe('utf_ClusterInfo', function()
     local function scan(text, first_value, first_len)
       local input = to_cstr(text)

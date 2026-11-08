@@ -76,6 +76,10 @@ DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
 /// Legacy values outside the excluded ranges retain their native result.
 DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;
 
+/// Checks the first codepoint or immediate VS16 for potentially varying terminal width.
+/// Reads the required prefix; malformed bases retain one-byte recovery.
+DLLEXPORT bool utf_ambiguous_width(const char *p) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+
 /// Returns Neovim's word class using the supplied buffer keyword bitmap.
 /// Negative values are punctuation; non-scalar positive values are ordinary words.
 /// chartab is read only for Latin-1 values other than NUL, tab, space, and NBSP.

@@ -382,6 +382,26 @@ pub extern "C" fn utf_isalnum(codepoint: c_int) -> bool {
         .is_some_and(crate::classification::is_alphanumeric)
 }
 
+/// Checks the first codepoint and an immediate VS16 through the native ambiguity ABI.
+///
+/// # Safety
+///
+/// input must be non-null. A non-NUL first byte requires a readable second byte.
+/// The first sequence must be readable through completion or its first invalid
+/// continuation. A following VS16 prefix must be readable through its first
+/// mismatch or NUL when the base does not already establish ambiguity.
+/// Inspected bytes must remain immutable within one allocation during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_ambiguous_width(input: *const c_char) -> bool {
+    let bytes = (0..).map(|offset| {
+        // SAFETY: The classifier consumes only its required prefix, including
+        // the two-byte initial check, and stops at NUL or the first suffix mismatch.
+        // The caller guarantees each requested byte in the same allocation.
+        unsafe { *input.cast::<u8>().add(offset) }
+    });
+    crate::width::has_ambiguous_width_iter(bytes)
+}
+
 /// Reports whether a native codepoint needs a leading display space.
 ///
 /// ASCII, negative values, surrogates, and values above Unicode's range return false.
@@ -1063,6 +1083,7 @@ mod tests {
     use super::mb_utf_index_to_bytes;
     use super::mb_utflen;
     use super::read_cluster_len;
+    use super::utf_ambiguous_width;
     use super::utf_byte2len;
     use super::utf_char2bytes;
     use super::utf_char2len;
@@ -1803,6 +1824,32 @@ mod tests {
                 unsafe { utf_class_tab(value, std::ptr::null()) },
                 expected,
                 "{value:#x}"
+            );
+        }
+    }
+
+    /// Raw pointers need only the prefix establishing ambiguity or ending lookahead.
+    #[test]
+    fn ambiguity_adapter_preserves_required_prefixes() {
+        for (input, expected) in [
+            (b"\0".as_slice(), false),
+            (b"A\0", false),
+            (b"AB", false),
+            ("α".as_bytes(), true),
+            ("©".as_bytes(), true),
+            ("🌾".as_bytes(), true),
+            ("界\0".as_bytes(), false),
+            (b"\xff\xef\xb8\x8f", true),
+            (b"A\xef\xb8X", false),
+            (b"\xed\xa0\x80\0", false),
+            (b"\xf8\x80\x80\x8e\xb1", true),
+        ] {
+            // SAFETY: Each immutable array contains the exact prefix needed for
+            // the early property result, NUL, or failed selector comparison.
+            assert_eq!(
+                unsafe { utf_ambiguous_width(input.as_ptr().cast()) },
+                expected,
+                "{input:x?}",
             );
         }
     }

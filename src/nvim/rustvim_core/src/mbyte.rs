@@ -51,6 +51,7 @@ mod tests {
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
     use rustvim_unicode::ffi::mb_ptr2char_adv;
+    use rustvim_unicode::ffi::utf_ambiguous_width;
     use rustvim_unicode::ffi::utf_composinglike_pair;
     use rustvim_unicode::ffi::utf_has_composing_char;
     use rustvim_unicode::ffi::utf_isalnum;
@@ -99,6 +100,36 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Every scalar retains native ambiguity and emoji flags through the C ABI.
+    #[test]
+    fn ambiguous_width_export_matches_native_properties() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for character in (0..=0x10ffff).filter_map(char::from_u32) {
+            let mut state = 0;
+            utf8proc_grapheme_break_stateful(0x41, character as c_int, &mut state);
+            // An ASCII base exposes the next character's boundary class in native state.
+            let emoji = matches!(state & 0xff, 11 | 19);
+            let expected = !character.is_ascii()
+                && (utf8proc_charwidth_ambiguous(character as c_int) || emoji);
+            let mut bytes = [0; 4 + 1];
+            let len = character.encode_utf8(&mut bytes).len();
+            assert_eq!(
+                rustvim_unicode::width::has_ambiguous_width(&bytes[..len]),
+                expected,
+                "safe query U+{:04X}",
+                u32::from(character),
+            );
+            // SAFETY: The standard UTF-8 scalar and its terminator are immutable,
+            // and the adapter stops at that NUL if no property establishes ambiguity.
+            assert_eq!(
+                unsafe { utf_ambiguous_width(bytes.as_ptr().cast()) },
+                expected,
+                "C ABI U+{:04X}",
+                u32::from(character),
+            );
+        }
     }
 
     /// Both width properties match the pinned native data for every Unicode scalar.
