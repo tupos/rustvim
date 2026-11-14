@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+/// Owned and validated setcellwidths() ranges, independent of editor globals.
+pub mod overrides;
+
 use crate::decoding::decode;
 use crate::decoding::sequence_len;
 use crate::graphemes::state::BoundaryClass;
