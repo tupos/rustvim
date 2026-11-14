@@ -281,7 +281,7 @@ describe('regex with multi-byte', function()
       { text = 'ab́', pattern = [[ab\%C]], expected = 'ab́' },
       { text = 'ab́', pattern = [[ab\Z]], expected = 'ab' },
       { text = 'Ab́', pattern = [[ab\c]], expected = '' },
-      { text = 'Ab́', pattern = [[ab\c\Z]], expected = 'Ab́' },
+      { text = 'Ab́', pattern = [[ab\c\Z]], expected = 'Ab' },
       { text = 'aB漢', pattern = [[ab\c]], expected = 'aB' },
       { text = 'ab', pattern = 'ab', expected = 'ab' },
       { text = 'abx', pattern = 'ab', expected = 'ab' },
