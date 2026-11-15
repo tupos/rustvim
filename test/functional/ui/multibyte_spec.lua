@@ -516,6 +516,52 @@ describe('multibyte rendering', function()
     expect_cells({ '¡', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '!', ' ' })
   end)
 
+  it('cell width overrides retain sorted ranges and large endpoints', function()
+    fn.setcellwidths({
+      { 0x1337, 0x1339, 2 },
+      { 9999, 10000, 1 },
+      { 0x1330, 0x1330, 2 },
+    })
+    eq({
+      { 0x1330, 0x1330, 2 },
+      { 0x1337, 0x1339, 2 },
+      { 9999, 10000, 1 },
+    }, fn.getcellwidths())
+    eq(2, fn.strwidth(fn.nr2char(0x1330)))
+    eq(1, fn.strwidth(fn.nr2char(0x1336)))
+    eq(2, fn.strwidth(fn.nr2char(0x1339)))
+
+    command('call setcellwidths([[0x100000000, 0x7fffffffffffffff, 2]])')
+    eq('[[4294967296, 9223372036854775807, 2]]', fn.eval('string(getcellwidths())'))
+    fn.setcellwidths({})
+    eq({}, fn.getcellwidths())
+    eq(1, fn.strwidth(fn.nr2char(0x1330)))
+  end)
+
+  it('cell width overrides roll back rejected replacements and clearing', function()
+    command('set ambiwidth=single listchars=nbsp:¡ fillchars=vert:│')
+    local previous = { { 0x754c, 0x754c, 1 } }
+    fn.setcellwidths(previous)
+    t.matches('E834:', t.pcall_err(fn.setcellwidths, { { 0xa1, 0xa1, 2 } }))
+    eq(previous, fn.getcellwidths())
+    t.matches('E835:', t.pcall_err(fn.setcellwidths, { { 0x2502, 0x2502, 2 } }))
+    eq(previous, fn.getcellwidths())
+    eq(1, fn.strwidth('界'))
+
+    command('set listchars& fillchars& ambiwidth=double')
+    previous = { { 0xa1, 0xa1, 1 }, { 0x2502, 0x2502, 1 } }
+    fn.setcellwidths(previous)
+    command('set listchars=nbsp:¡ fillchars=vert:│')
+    t.matches('E834:', t.pcall_err(fn.setcellwidths, {}))
+    eq(previous, fn.getcellwidths())
+    command('set listchars&')
+    t.matches('E835:', t.pcall_err(fn.setcellwidths, {}))
+    eq(previous, fn.getcellwidths())
+    command('set fillchars&')
+    fn.setcellwidths({})
+    eq({}, fn.getcellwidths())
+  end)
+
   it('renders a line ending in an invalid multibyte sequence', function()
     -- U+0603 (grapheme class Prepend) followed by 0xFD, which announces a
     -- 6-byte sequence but is the last byte of the file. The cluster walk

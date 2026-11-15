@@ -458,7 +458,7 @@ int utf_char2cells(int c)
     return c > 0xFF ? 6 : 4;
   }
 
-  int n = cw_value(c);
+  int n = rustvim_cellwidths_value(c);
   if (n != 0) {
     return n;
   }
@@ -1736,48 +1736,6 @@ char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, si
   return (char *)retval;
 }
 
-/// Table set by setcellwidths().
-typedef struct {
-  int64_t first;
-  int64_t last;
-  char width;
-} cw_interval_T;
-
-static cw_interval_T *cw_table = NULL;
-static size_t cw_table_size = 0;
-
-/// Return the value of the cellwidth table for the character `c`.
-///
-/// @param c The source character.
-/// @return 1 or 2 when `c` is in the cellwidth table, 0 if not.
-static int cw_value(int c)
-  FUNC_ATTR_PURE
-{
-  if (cw_table == NULL) {
-    return 0;
-  }
-
-  // first quick check for Latin1 etc. characters
-  if (c < cw_table[0].first) {
-    return 0;
-  }
-
-  // binary search in table
-  int bot = 0;
-  int top = (int)cw_table_size - 1;
-  while (top >= bot) {
-    int mid = (bot + top) / 2;
-    if (cw_table[mid].last < c) {
-      bot = mid + 1;
-    } else if (cw_table[mid].first > c) {
-      top = mid - 1;
-    } else {
-      return cw_table[mid].width;
-    }
-  }
-  return 0;
-}
-
 static int tv_nr_compare(const void *a1, const void *a2)
   FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
 {
@@ -1798,7 +1756,7 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
   }
 
   const list_T *const l = argvars[0].vval.v_list;
-  cw_interval_T *table = NULL;
+  CellWidthRange *table = NULL;
   const size_t table_size = (size_t)tv_list_len(l);
   if (table_size == 0) {
     // Clearing the table.
@@ -1860,7 +1818,7 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
   // Sort the list on the first number.
   qsort((void *)ptrs, table_size, sizeof(const list_T *), tv_nr_compare);
 
-  table = xmalloc(sizeof(cw_interval_T) * table_size);
+  table = xmalloc(sizeof(CellWidthRange) * table_size);
 
   // Store the items in the new table.
   for (item = 0; (size_t)item < table_size; item++) {
@@ -1877,30 +1835,26 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     lili = TV_LIST_ITEM_NEXT(li_l, lili);
     table[item].last = TV_LIST_ITEM_TV(lili)->vval.v_number;
     lili = TV_LIST_ITEM_NEXT(li_l, lili);
-    table[item].width = (char)TV_LIST_ITEM_TV(lili)->vval.v_number;
+    table[item].width = TV_LIST_ITEM_TV(lili)->vval.v_number;
   }
 
   xfree((void *)ptrs);
 
 update:
   ;
-  cw_interval_T *const cw_table_save = cw_table;
-  const size_t cw_table_size_save = cw_table_size;
-  cw_table = table;
-  cw_table_size = table_size;
+  CellWidthOverrides *const previous = rustvim_cellwidths_replace(table, table_size);
+  xfree(table);
 
-  // Check that the new value does not conflict with 'listchars' or
-  // 'fillchars'.
+  // Validate and report errors while the replacement is active, then commit or roll back.
   const char *const error = check_chars_options();
   if (error != NULL) {
     emsg(_(error));
-    cw_table = cw_table_save;
-    cw_table_size = cw_table_size_save;
-    xfree(table);
+  }
+  rustvim_cellwidths_resolve(previous, error != NULL);
+  if (error != NULL) {
     return;
   }
 
-  xfree(cw_table_save);
   changed_window_setting_all();
   redraw_all_later(UPD_NOT_VALID);
 }
@@ -1908,16 +1862,7 @@ update:
 /// "getcellwidths()" function
 void f_getcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
 {
-  tv_list_alloc_ret(rettv, (ptrdiff_t)cw_table_size);
-
-  for (size_t i = 0; i < cw_table_size; i++) {
-    list_T *entry = tv_list_alloc(3);
-    tv_list_append_number(entry, (varnumber_T)cw_table[i].first);
-    tv_list_append_number(entry, (varnumber_T)cw_table[i].last);
-    tv_list_append_number(entry, (varnumber_T)cw_table[i].width);
-
-    tv_list_append_list(rettv->vval.v_list, entry);
-  }
+  rustvim_cellwidths_list(rettv);
 }
 
 void f_charclass(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)

@@ -1,6 +1,10 @@
 //! Process-lifetime ownership of RustVim runtime state.
 
+use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::OnceLock;
+
+use rustvim_unicode::width::overrides::WidthOverrides;
 
 use crate::grid::GridContext;
 use crate::grid::GridStoreError;
@@ -31,6 +35,8 @@ pub(crate) struct RustVimContext {
     grid: GridContext,
     compositor: CompositorContext,
     ui: UiContext,
+    /// User width overrides, independent of rendering initialization and teardown.
+    cell_widths: Mutex<WidthOverrides>,
 }
 
 impl RustVimContext {
@@ -40,6 +46,7 @@ impl RustVimContext {
             grid: GridContext::new(),
             compositor: CompositorContext::new(),
             ui: UiContext::new(),
+            cell_widths: Mutex::new(WidthOverrides::default()),
         }
     }
 
@@ -56,6 +63,16 @@ impl RustVimContext {
         self.ui.release();
         self.compositor.release()?;
         Ok(())
+    }
+
+    /// Borrows the active user width table for one synchronous operation.
+    ///
+    /// Release this guard before calling native option validation or error
+    /// reporting, both of which can query character widths again.
+    pub(crate) fn lock_cell_widths(&self) -> MutexGuard<'_, WidthOverrides> {
+        self.cell_widths
+            .try_lock()
+            .expect("cell width overrides are already borrowed")
     }
 
     /// Returns the grid subsystem context.
@@ -130,13 +147,21 @@ pub extern "C" fn rustvim_rendering_free_all_mem() {
 
 #[cfg(test)]
 mod tests {
+    use rustvim_unicode::width::WidthOverride;
+    use rustvim_unicode::width::overrides::WidthRange;
+
     use super::*;
     use crate::grid::ComposedPosition;
     use crate::grid::DEFAULT_GRID_ID;
 
+    /// Rendering lifecycle coordinates grids and retains user width configuration.
     #[test]
     fn rendering_lifecycle_coordinates_grid_and_compositor_state() {
         let context = RustVimContext::new();
+        *context.lock_cell_widths() = WidthOverrides::try_from(vec![
+            WidthRange::new(0x1330..=0x1330, WidthOverride::Double).unwrap(),
+        ])
+        .unwrap();
 
         context.initialize_rendering().unwrap();
         assert!(context.grid().lock_store().grid(DEFAULT_GRID_ID).is_ok());
@@ -146,6 +171,10 @@ mod tests {
         );
 
         context.release_rendering().unwrap();
+        assert_eq!(
+            context.lock_cell_widths().lookup(0x1330),
+            Some(WidthOverride::Double),
+        );
         assert!(matches!(
             context.grid().lock_store().grid(DEFAULT_GRID_ID),
             Err(GridStoreError::UnknownGrid(grid_id)) if grid_id == DEFAULT_GRID_ID

@@ -9,6 +9,11 @@ use rustvim_unicode::clusters::cluster_info;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
+use rustvim_unicode::width::WidthOverride;
+use rustvim_unicode::width::overrides::WidthOverrides;
+use rustvim_unicode::width::overrides::WidthRange;
+
+use crate::context::registered_context;
 
 /// C ABI of CharDisplayInfo from mbyte_defs.h.
 ///
@@ -36,9 +41,138 @@ unsafe extern "C" {
     /// Returns display facts without decoding or reading a text buffer.
     fn rustvim_codepoint_properties(value: libc::c_int) -> NativeCodepointProperties;
 
+    /// Allocates and assigns a Vimscript list to an exclusive native return slot.
+    fn tv_list_alloc_ret(rettv: *mut libc::c_void, len: isize) -> *mut libc::c_void;
+    /// Allocates an unreferenced native list with capacity for len entries.
+    fn tv_list_alloc(len: isize) -> *mut libc::c_void;
+    /// Appends a number to a writable native list.
+    fn tv_list_append_number(list: *mut libc::c_void, value: i64);
+    /// Appends a native list and increments its reference count.
+    fn tv_list_append_list(list: *mut libc::c_void, entry: *mut libc::c_void);
+
     /// Returns the process-lifetime native Unicode version string.
     #[cfg(test)]
     fn utf8proc_unicode_version() -> *const libc::c_char;
+}
+
+/// C ABI of one temporary CellWidthRange from mbyte.h.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NativeCellWidthRange {
+    /// Inclusive lower endpoint from a validated Vimscript number.
+    first: i64,
+    /// Inclusive upper endpoint from a validated Vimscript number.
+    last: i64,
+    /// Validated one- or two-cell Vimscript number.
+    width: i64,
+}
+
+/// Queries the active Rust-owned overrides; negative values have no override.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustvim_cellwidths_value(value: libc::c_int) -> libc::c_int {
+    u32::try_from(value)
+        .ok()
+        .and_then(|value| registered_context().lock_cell_widths().lookup(value))
+        .map_or(0, |width| usize::from(width) as libc::c_int)
+}
+
+/// Copies validated native entries into owned Rust storage and installs them.
+///
+/// The returned opaque pointer owns the previous table until resolve consumes
+/// it. No table lock or borrowed native input survives this call.
+///
+/// # Safety
+///
+/// For nonzero length, ranges must point to that many aligned, immutable
+/// NativeCellWidthRange entries in one allocation, fitting in a Rust slice.
+/// Entries must be sorted, nonoverlapping ranges with 0x80 <= first <= last,
+/// endpoints fitting a nonnegative Vimscript number, and widths of one or two.
+/// Native initialization must be complete, and the caller must resolve the
+/// returned pointer exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_cellwidths_replace(
+    ranges: *const NativeCellWidthRange,
+    length: usize,
+) -> *mut libc::c_void {
+    let ranges = if length == 0 {
+        &[]
+    } else {
+        assert!(!ranges.is_null() && ranges.is_aligned());
+        assert!(length <= isize::MAX as usize / std::mem::size_of::<NativeCellWidthRange>());
+        // SAFETY: The caller retains this aligned, readable array for the call.
+        unsafe { std::slice::from_raw_parts(ranges, length) }
+    };
+    let ranges = ranges
+        .iter()
+        .map(|entry| {
+            let first = u64::try_from(entry.first).expect("native range start is nonnegative");
+            let last = u64::try_from(entry.last).expect("native range end is nonnegative");
+            let width = match entry.width {
+                1 => WidthOverride::Single,
+                2 => WidthOverride::Double,
+                _ => panic!("native width has already been validated"),
+            };
+            WidthRange::new(first..=last, width).expect("native range has already been validated")
+        })
+        .collect::<Vec<_>>();
+    let replacement = WidthOverrides::try_from(ranges)
+        .expect("native ranges have already been checked for overlap");
+    let previous = std::mem::replace(&mut *registered_context().lock_cell_widths(), replacement);
+    Box::into_raw(Box::new(previous)).cast()
+}
+
+/// Consumes a saved previous table, restoring it when rollback is requested.
+///
+/// Successful updates release the saved table; rollback releases the rejected
+/// active table instead. Native option checks and error reporting run before
+/// this call, while the provisional replacement remains visible.
+///
+/// # Safety
+///
+/// previous must be an unconsumed pointer returned by rustvim_cellwidths_replace.
+/// This call takes its ownership; the caller must not use or resolve it again.
+/// Native width updates must remain on the editor thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_cellwidths_resolve(previous: *mut libc::c_void, rollback: bool) {
+    assert!(!previous.is_null());
+    // SAFETY: The caller transfers exactly the Box returned by replace, once.
+    let previous = unsafe { Box::from_raw(previous.cast::<WidthOverrides>()) };
+    if rollback {
+        *registered_context().lock_cell_widths() = *previous;
+    }
+}
+
+/// Converts a snapshot of the active table into a native Vimscript return list.
+///
+/// # Safety
+///
+/// rettv must be an aligned, writable typval_T return slot exclusively available
+/// for this call. Native list allocation must be initialized, and this call must
+/// run on the editor thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_cellwidths_list(rettv: *mut libc::c_void) {
+    assert!(!rettv.is_null());
+    let ranges = registered_context().lock_cell_widths().ranges().to_vec();
+    let length = isize::try_from(ranges.len()).expect("native list length fits ptrdiff_t");
+    // SAFETY: The caller provides the return slot; allocation creates writable
+    // lists and appending retains their native ownership. No Rust borrow or
+    // width-table lock survives into these native calls.
+    unsafe {
+        let list = tv_list_alloc_ret(rettv, length);
+        for range in ranges {
+            let entry = tv_list_alloc(3);
+            let first =
+                i64::try_from(*range.range().start()).expect("native endpoint fits varnumber_T");
+            let last =
+                i64::try_from(*range.range().end()).expect("native endpoint fits varnumber_T");
+            let width =
+                i64::try_from(usize::from(range.width())).expect("user width is one or two");
+            tv_list_append_number(entry, first);
+            tv_list_append_number(entry, last);
+            tv_list_append_number(entry, width);
+            tv_list_append_list(list, entry);
+        }
+    }
 }
 
 /// Captures C-owned settings as ordinary Rust values for one cluster scan.

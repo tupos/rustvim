@@ -72,6 +72,27 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Temporary C representation of a validated setcellwidths() entry.
+typedef struct {
+  varnumber_T first;  ///< Inclusive lower endpoint.
+  varnumber_T last;   ///< Inclusive upper endpoint.
+  varnumber_T width;  ///< One or two display cells.
+} CellWidthRange;
+
+/// Opaque Rust-owned previous table, consumed when an update is resolved.
+typedef struct CellWidthOverrides CellWidthOverrides;
+
+/// Returns a user width override, or zero when none matches.
+DLLEXPORT int rustvim_cellwidths_value(int c) REAL_FATTR_PURE;
+/// Installs validated ranges and returns the previous Rust-owned table.
+/// Pass NULL for an empty replacement; resolve the returned table exactly once.
+DLLEXPORT CellWidthOverrides *rustvim_cellwidths_replace(const CellWidthRange *ranges, size_t size);
+/// Consumes the previous table, restoring it if rollback is true.
+DLLEXPORT void rustvim_cellwidths_resolve(CellWidthOverrides *previous, bool rollback)
+  REAL_FATTR_NONNULL_ALL;
+/// Writes the active sorted ranges into a Vimscript return list.
+DLLEXPORT void rustvim_cellwidths_list(typval_T *rettv) REAL_FATTR_NONNULL_ALL;
+
 /// Applies native printability ranges; callers handle ASCII classification.
 /// Legacy values outside the excluded ranges retain their native result.
 DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;
