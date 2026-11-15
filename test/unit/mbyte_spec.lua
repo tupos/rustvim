@@ -25,34 +25,6 @@ describe('mbyte', function()
 
   before_each(function() end)
 
-  describe('rustvim_codepoint_properties', function()
-    itp('returns native emoji and spacing-mark flags', function()
-      for _, case in ipairs({
-        { 0x61, false, false },
-        { 0x301, false, false },
-        { 0x2764, true, false },
-        { 0x1f1e6, true, false },
-        { 0xe33, false, true },
-        { 0x93e, false, true },
-        { 0xff9e, false, false },
-      }) do
-        local display = lib.rustvim_codepoint_properties(case[1])
-        eq({ case[2], case[3] }, { display.emoji_like, display.spacing_mark })
-      end
-    end)
-
-    itp('retains native display widths', function()
-      for _, value in ipairs({
-        0, 0x09, 0x61, 0x80, 0xe9, 0x301, 0x93e, 0xe33, 0x2764, 0x754c, 0xff76, 0x1f1e6,
-      }) do
-        local text = ffi.new('char[7]')
-        lib.utf_char2bytes(value, text)
-        local display = lib.rustvim_codepoint_properties(value)
-        eq(lib.ptr2cells(text), display.cells)
-      end
-    end)
-  end)
-
   describe('utf_char2cells', function()
     itp('preserves signed shortcuts, escape widths, and legacy values', function()
       for _, case in ipairs({
@@ -144,11 +116,19 @@ describe('mbyte', function()
     end)
 
     itp('retains the ASCII width conventions of its callers', function()
-      local tab = to_cstr('\t')
-      eq({ 1, 0, 1, lib.dy_escape_width, false }, scan('\t', 0x09, 1))
-      eq(lib.dy_escape_width, lib.ptr2cells(tab))
-      eq(1, lib.utf_ptr2cells(tab))
-      eq(lib.dy_escape_width, lib.mb_string2cells(tab))
+      local previous = lib.dy_escape_width
+      for _, escape_width in ipairs({ 2, 4 }) do
+        lib.dy_escape_width = escape_width
+        for _, value in ipairs({ 0x09, 0x1f, 0x7f }) do
+          local text = string.char(value)
+          local input = to_cstr(text)
+          eq({ 1, 0, 1, escape_width, false }, scan(text, value, 1))
+          eq(escape_width, lib.ptr2cells(input))
+          eq(1, lib.utf_ptr2cells(input))
+          eq(escape_width, lib.mb_string2cells(input))
+        end
+      end
+      lib.dy_escape_width = previous
     end)
   end)
 

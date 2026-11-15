@@ -9,6 +9,8 @@ use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
 use crate::graphemes::grapheme_character;
 use crate::graphemes::is_boundary;
+use crate::graphemes::state::BoundaryClass;
+use crate::graphemes::state::Properties;
 
 /// Editor settings needed to measure one display cluster.
 ///
@@ -39,6 +41,25 @@ pub struct CodepointProperties {
     pub emoji_like: bool,
     /// Whether this value has the Grapheme_Cluster_Break property SpacingMark.
     pub spacing_mark: bool,
+}
+
+impl CodepointProperties {
+    /// Combines the caller's display width with the shared Unicode properties.
+    ///
+    /// Surrogates and legacy values beyond Unicode have neither display flag.
+    /// The supplied width is preserved, including control-character escapes
+    /// and user overrides.
+    pub fn new(value: u32, cells: usize) -> Self {
+        let boundary = char::from_u32(value).map(|character| Properties::from(character).boundary);
+        Self {
+            cells,
+            emoji_like: matches!(
+                boundary,
+                Some(BoundaryClass::ExtendedPictographic | BoundaryClass::RegionalIndicator)
+            ),
+            spacing_mark: boundary == Some(BoundaryClass::SpacingMark),
+        }
+    }
 }
 
 /// Metadata for the first bounded display cluster.
@@ -287,6 +308,36 @@ mod tests {
             },
             emoji_like: matches!(value, 0x2764 | 0x1f1e6..=0x1f1ff | 0x1f600),
             spacing_mark: matches!(value, 0x903 | 0x93e | 0xe33),
+        }
+    }
+
+    /// Unicode flags are independent of the supplied width and reject non-scalars.
+    #[test]
+    fn display_properties_preserve_widths_and_unicode_flags() {
+        for (value, emoji_like, spacing_mark) in [
+            (0x61, false, false),
+            (0x301, false, false),
+            (0x2764, true, false),
+            (0x1f1e6, true, false),
+            (0xe33, false, true),
+            (0x93e, false, true),
+            (0xff9e, false, false),
+            (0xd800, false, false),
+            (0x10ffff, false, false),
+            (0x110000, false, false),
+            (u32::MAX, false, false),
+        ] {
+            for cells in [1, 2, 4, 6] {
+                assert_eq!(
+                    CodepointProperties::new(value, cells),
+                    CodepointProperties {
+                        cells,
+                        emoji_like,
+                        spacing_mark,
+                    },
+                    "value {value:#x}, width {cells}",
+                );
+            }
         }
     }
 

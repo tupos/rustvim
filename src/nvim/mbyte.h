@@ -280,13 +280,6 @@ static inline StrCharInfo utf_ptr2StrCharInfo_len(const char *ptr, int size)
   return (StrCharInfo){ .ptr = ptr, .chr = utf_ptr2CharInfo_len(ptr, size) };
 }
 
-// only c.value is used here but it is a hint that it is the return value of ptr2CharInfo
-// that is expected
-static inline int basechar_cells_impl(CharInfo c)
-{
-  return c.value < 0 ? 4 : (c.value < 0x80 ? ascii2cells(c.value) : utf_char2cells(c.value));
-}
-
 /// Return number of display cells occupied by ASCII byte "b".
 ///
 /// chars outside of the range 0 <= b <= 127 is considered unprintable.

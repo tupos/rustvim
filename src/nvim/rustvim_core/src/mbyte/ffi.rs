@@ -11,25 +11,10 @@ use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
 use rustvim_unicode::width::WidthOptions;
 use rustvim_unicode::width::WidthOverride;
-use rustvim_unicode::width::character_cells_with_printability;
 use rustvim_unicode::width::overrides::WidthOverrides;
 use rustvim_unicode::width::overrides::WidthRange;
 
 use crate::context::registered_context;
-
-/// C ABI of CharDisplayInfo from mbyte_defs.h.
-///
-/// Conversion at this boundary keeps C widths and layout out of the safe scanner.
-#[repr(C)]
-#[derive(Clone, Copy, Debug)]
-struct NativeCodepointProperties {
-    /// Positive width supplied by the current native display policy.
-    cells: libc::c_int,
-    /// Extended pictographic or regional-indicator property.
-    emoji_like: bool,
-    /// Grapheme_Cluster_Break=SpacingMark property.
-    spacing_mark: bool,
-}
 
 #[link(name = "nvim")]
 unsafe extern "C" {
@@ -42,8 +27,8 @@ unsafe extern "C" {
     /// C-owned ambiguous-width option; null before native option initialization.
     static mut p_ambw: *const libc::c_char;
 
-    /// Returns display facts without decoding or reading a text buffer.
-    fn rustvim_codepoint_properties(value: libc::c_int) -> NativeCodepointProperties;
+    /// Width of an ASCII control's escape under the current display option.
+    static mut dy_escape_width: libc::c_int;
 
     /// Allocates and assigns a Vimscript list to an exclusive native return slot.
     fn tv_list_alloc_ret(rettv: *mut libc::c_void, len: isize) -> *mut libc::c_void;
@@ -71,6 +56,23 @@ pub struct NativeCellWidthRange {
     width: i64,
 }
 
+/// Copies native width settings for a synchronous editor-thread operation.
+///
+/// A null ambiwidth pointer uses the single-width default during startup.
+fn width_options() -> WidthOptions {
+    // SAFETY: This private adapter runs on the editor thread while native option
+    // storage is stable. A non-null ambiwidth pointer exposes its first byte.
+    // Only copied values escape.
+    unsafe {
+        WidthOptions {
+            double_ambiguous: p_ambw
+                .as_ref()
+                .is_some_and(|first| i32::from(*first) == i32::from(b'd')),
+            emoji: p_emoji != 0,
+        }
+    }
+}
+
 /// Applies the Rust character-width policy through the existing native ABI.
 ///
 /// ASCII and negative values preserve the native one-cell shortcut. A null
@@ -86,20 +88,7 @@ pub unsafe extern "C" fn utf_char2cells(value: libc::c_int) -> libc::c_int {
         return 1;
     }
     let codepoint = u32::try_from(value).expect("non-ASCII native value is nonnegative");
-    // SAFETY: Native option storage is stable on the editor thread; a non-null
-    // ambiwidth pointer exposes its first byte. Only copied values escape.
-    let options = unsafe {
-        WidthOptions {
-            double_ambiguous: p_ambw
-                .as_ref()
-                .is_some_and(|first| i32::from(*first) == i32::from(b'd')),
-            emoji: p_emoji != 0,
-        }
-    };
-    let width = registered_context().lock_cell_widths().lookup(codepoint);
-    let cells = character_cells_with_printability(codepoint, options, width, || {
-        rustvim_unicode::ffi::utf_printable(value)
-    });
+    let cells = super::character_cells(codepoint, width_options());
     libc::c_int::try_from(cells).expect("native character widths fit in a C int")
 }
 
@@ -215,18 +204,22 @@ pub(super) fn display_options(glyph_capacity: usize) -> DisplayOptions {
     }
 }
 
-/// Converts native display facts for a value produced by the shared decoder.
+/// Combines Rust Unicode properties with the current editor display width.
+///
+/// ASCII controls use the native escape width; printable ASCII occupies one
+/// cell. Other decoded values use the Rust character-width policy directly.
 pub(super) fn codepoint_properties(value: u32) -> CodepointProperties {
-    let value = libc::c_int::try_from(value).expect("decoded values fit in 31 bits");
-    // SAFETY: The native query accepts a decoded integer and retains no pointer.
-    // Rendering keeps the width options stable throughout this synchronous scan.
-    let native = unsafe { rustvim_codepoint_properties(value) };
-    assert!(native.cells > 0, "native display widths must be positive");
-    CodepointProperties {
-        cells: native.cells as usize,
-        emoji_like: native.emoji_like,
-        spacing_mark: native.spacing_mark,
-    }
+    let cells = match value {
+        0x20..=0x7e => 1,
+        0..=0x7f => {
+            // SAFETY: Rendering copies the native escape width on the editor
+            // thread while the display option remains stable.
+            let width = unsafe { dy_escape_width };
+            usize::try_from(width).expect("native ASCII escape widths are nonnegative")
+        }
+        _ => super::character_cells(value, width_options()),
+    };
+    CodepointProperties::new(value, cells)
 }
 
 /// Borrows the native library's immutable Unicode-version string.

@@ -9,6 +9,23 @@ use rustvim_unicode::clusters;
 pub(crate) use rustvim_unicode::clusters::ClusterInfo;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
+use rustvim_unicode::width::WidthOptions;
+use rustvim_unicode::width::character_cells_with_printability;
+
+use crate::context::registered_context;
+
+/// Measures a decoded value using the Rust width policy and active overrides.
+///
+/// Editor decoders produce values that fit i32, including legacy values beyond
+/// Unicode. The supplied options are copied values, so this function does not
+/// read native option storage.
+fn character_cells(value: u32, options: WidthOptions) -> usize {
+    let width = registered_context().lock_cell_widths().lookup(value);
+    character_cells_with_printability(value, options, width, || {
+        let value = i32::try_from(value).expect("decoded values fit in 31 bits");
+        rustvim_unicode::ffi::utf_printable(value)
+    })
+}
 
 /// Measures the first cluster, treating every raw ASCII byte as one cell.
 pub fn utf_ptr2cells(text: &CStr) -> i32 {
@@ -44,6 +61,7 @@ mod tests {
     use std::ffi::c_int;
 
     use rustvim_unicode::classification::is_assigned;
+    use rustvim_unicode::clusters::CodepointProperties;
     use rustvim_unicode::decoding::DecodeError;
     use rustvim_unicode::ffi::mb_charlen;
     use rustvim_unicode::ffi::mb_charlen_len;
@@ -128,6 +146,31 @@ mod tests {
                 expected,
                 "C ABI U+{:04X}",
                 u32::from(character),
+            );
+        }
+    }
+
+    /// Display flags agree with the native data, including non-scalar values.
+    #[test]
+    fn display_properties_match_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for value in (0..=0x10ffff).chain([0x110000, i32::MAX]) {
+            let mut state = 0;
+            utf8proc_grapheme_break_stateful(0x41, value, &mut state);
+            let properties = CodepointProperties::new(
+                u32::try_from(value).expect("reference values are nonnegative"),
+                1,
+            );
+            // An ASCII base exposes the next boundary class in the low byte.
+            assert_eq!(
+                properties.emoji_like,
+                matches!(state & 0xff, 11 | 19),
+                "emoji flag for {value:#x}",
+            );
+            assert_eq!(
+                properties.spacing_mark,
+                state & 0xff == 12,
+                "spacing-mark flag for {value:#x}",
             );
         }
     }

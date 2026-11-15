@@ -63,13 +63,6 @@ typedef struct {
   int len;        ///< Length in bytes.
 } CharInfo;
 
-/// Native display facts returned by value to the Rust cluster scanner.
-typedef struct {
-  int cells;          ///< Width under the current editor settings.
-  bool emoji_like;    ///< Extended pictographic or regional indicator.
-  bool spacing_mark;  ///< Grapheme_Cluster_Break=SpacingMark.
-} CharDisplayInfo;
-
 typedef struct {
   const char *ptr;     ///< Pointer to the first byte of the character.
   CharInfo chr;  ///< Information about the character.

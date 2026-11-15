@@ -433,25 +433,6 @@ int mb_get_class_tab(const char *p, const uint64_t *const chartab)
   return utf_class_tab(utf_ptr2char(p), chartab);
 }
 
-static bool prop_is_emojilike(const utf8proc_property_t *prop)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
-{
-  return prop->boundclass == UTF8PROC_BOUNDCLASS_EXTENDED_PICTOGRAPHIC
-         || prop->boundclass == UTF8PROC_BOUNDCLASS_REGIONAL_INDICATOR;
-}
-
-/// Supplies the native width policy and Unicode facts to the Rust cluster scanner.
-CharDisplayInfo rustvim_codepoint_properties(int c)
-  FUNC_ATTR_PURE
-{
-  const utf8proc_property_t *prop = utf8proc_get_property(c);
-  return (CharDisplayInfo){
-    .cells = basechar_cells_impl((CharInfo){ .value = c }),
-    .emoji_like = prop_is_emojilike(prop),
-    .spacing_mark = prop->boundclass == UTF8PROC_BOUNDCLASS_SPACINGMARK,
-  };
-}
-
 /// Exposes cluster width and screen-character encoding to the native tests.
 schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
 {
