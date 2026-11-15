@@ -6,6 +6,7 @@ use std::ffi::c_int;
 use std::ptr;
 use std::slice;
 
+use crate::case::fold;
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
@@ -248,6 +249,18 @@ pub unsafe extern "C" fn utf_composinglike(
     }
     // SAFETY: The caller provides both readable sequences and optional state storage.
     unsafe { utf_iscomposing(utf_ptr2char(first), utf_ptr2char(second), state) }
+}
+
+/// Folds a native value when its full Unicode fold contains one codepoint.
+///
+/// Invalid scalars, negative values, and legacy values beyond Unicode remain
+/// unchanged. The safe implementation leaves expanding folds unchanged too.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_fold(value: c_int) -> c_int {
+    let Some(character) = u32::try_from(value).ok().and_then(char::from_u32) else {
+        return value;
+    };
+    c_int::try_from(u32::from(fold(character))).expect("Unicode scalars fit in a C int")
 }
 
 /// Applies Neovim's printability policy through the existing C ABI.

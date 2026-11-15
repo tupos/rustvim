@@ -505,34 +505,6 @@ int utf_class(const int c)
   return utf_class_tab(c, curbuf->b_chartab);
 }
 
-// Return the folded-case equivalent of "a", which is a UCS-4 character.  Uses
-// full case folding.
-int utf_fold(int a)
-  FUNC_ATTR_PURE
-{
-  if (a < 0x80) {
-    // be fast for ASCII
-    return a >= 0x41 && a <= 0x5a ? a + 32 : a;
-  }
-
-  // TODO(dundargoc): utf8proc only does full case folding, which breaks some tests. This is a
-  // temporary workaround to circumvent failing tests.
-  //
-  // (0xdf) ß == ss in full casefolding. Using this however breaks the vim spell tests and the error
-  // E763 is thrown. This is due to the test spells relying on the vim spell files.
-  //
-  // (0x130) İ == i̇ in full casefolding.
-  if (a == 0xdf || a == 0x130) {
-    return a;
-  }
-
-  utf8proc_int32_t result[1];
-
-  utf8proc_ssize_t res = utf8proc_decompose_char(a, result, 1, UTF8PROC_CASEFOLD, NULL);
-
-  return (res == 1) ? result[0] : a;
-}
-
 // Vim's own character class functions.  These exist because many library
 // islower()/toupper() etc. do not work properly: they crash when used with
 // invalid values or can't handle latin1 when the locale is C.

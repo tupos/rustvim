@@ -94,6 +94,10 @@ DLLEXPORT void rustvim_cellwidths_resolve(CellWidthOverrides *previous, bool rol
 /// Writes the active sorted ranges into a Vimscript return list.
 DLLEXPORT void rustvim_cellwidths_list(typval_T *rettv) REAL_FATTR_NONNULL_ALL;
 
+/// Folds one value only when its full Unicode fold contains one codepoint.
+/// Expanding folds, invalid codepoints, and legacy values remain unchanged.
+DLLEXPORT int utf_fold(int c) REAL_FATTR_PURE;
+
 /// Applies native printability ranges; callers handle ASCII classification.
 /// Legacy values outside the excluded ranges retain their native result.
 DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;

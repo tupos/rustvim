@@ -71,6 +71,7 @@ mod tests {
     use rustvim_unicode::ffi::mb_ptr2char_adv;
     use rustvim_unicode::ffi::utf_ambiguous_width;
     use rustvim_unicode::ffi::utf_composinglike_pair;
+    use rustvim_unicode::ffi::utf_fold;
     use rustvim_unicode::ffi::utf_has_composing_char;
     use rustvim_unicode::ffi::utf_isalnum;
     use rustvim_unicode::ffi::utf_iscomposing_legacy;
@@ -101,6 +102,20 @@ mod tests {
         /// Applies the native printability ranges to any signed integer value.
         safe fn utf_printable(value: c_int) -> bool;
 
+        /// Provides native full case folding for compatibility tests.
+        ///
+        /// # Safety
+        ///
+        /// output must expose capacity writable i32 entries. State may be null
+        /// when options do not request grapheme boundaries.
+        fn utf8proc_decompose_char(
+            value: c_int,
+            output: *mut i32,
+            capacity: isize,
+            options: u32,
+            state: *mut i32,
+        ) -> isize;
+
         /// Queries the current native grapheme algorithm with its 32-bit state.
         ///
         /// # Safety
@@ -118,6 +133,32 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Folding retains the former C policy for every Unicode value and legacy inputs.
+    #[test]
+    fn folding_matches_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for value in (0..=0x10ffff).chain([i32::MIN, -1, 0x110000, 9_000_000, i32::MAX]) {
+            let expected = if value < 0x80 {
+                if (0x41..=0x5a).contains(&value) {
+                    value + 32
+                } else {
+                    value
+                }
+            } else if matches!(value, 0xdf | 0x130) {
+                value
+            } else {
+                let mut folded = 0;
+                // SAFETY: The output has capacity for one i32. UTF8PROC_CASEFOLD
+                // alone does not use grapheme state, so that pointer may be null.
+                let length = unsafe {
+                    utf8proc_decompose_char(value, &mut folded, 1, 1 << 10, std::ptr::null_mut())
+                };
+                if length == 1 { folded } else { value }
+            };
+            assert_eq!(utf_fold(value), expected, "folding {value:#x}");
+        }
     }
 
     /// Every scalar retains native ambiguity and emoji flags through the C ABI.

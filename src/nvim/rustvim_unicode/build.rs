@@ -147,6 +147,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     fs::write(output.join("word_classes.rs"), generated)?;
     fs::write(output.join("widths.rs"), width_table(&source)?)?;
+    fs::write(output.join("case_folding.rs"), case_folding_table()?)?;
     Ok(())
 }
 
@@ -197,6 +198,53 @@ fn width_table(categories: &str) -> Result<String, Box<dyn Error>> {
             format!("WidthProperties {{ width: CellWidth::{width}, ambiguous: {ambiguous} }}")
         },
     )
+}
+
+/// Generates offsets for full case folds that produce exactly one codepoint.
+///
+/// Common and full mappings define the native fold. Simple-only and Turkic
+/// mappings are excluded; expanding full folds retain their original value.
+/// Zero offsets let unchanged blocks share storage across the Unicode space.
+fn case_folding_table() -> Result<String, Box<dyn Error>> {
+    let path = "data/18.0.0/CaseFolding.txt";
+    let source = read_unicode_data(path, "# CaseFolding-18.0.0.txt")?;
+    let mut offsets = vec![0_i32; CODEPOINT_COUNT];
+    for (index, line) in source.lines().enumerate() {
+        let line = line.split_once('#').map_or(line, |(data, _)| data).trim();
+        if line.is_empty() {
+            continue;
+        }
+        let fields: Vec<_> = line.split(';').map(str::trim).collect();
+        let [codepoint, status, mapping, ""] = fields.as_slice() else {
+            return Err(format!("{path}:{}: invalid case-folding record", index + 1).into());
+        };
+        let parse = |value: &str| -> Result<char, Box<dyn Error>> {
+            let value = u32::from_str_radix(value, 16)
+                .map_err(|error| format!("{path}:{}: {error}", index + 1))?;
+            char::from_u32(value).ok_or_else(|| {
+                format!("{path}:{}: invalid Unicode scalar {value:#x}", index + 1).into()
+            })
+        };
+        let character = parse(codepoint)?;
+        let mapping = mapping
+            .split_whitespace()
+            .map(parse)
+            .collect::<Result<Vec<_>, _>>()?;
+        if mapping.is_empty() || (*status != "F" && mapping.len() != 1) {
+            return Err(format!("{path}:{}: invalid folding result length", index + 1).into());
+        }
+        match *status {
+            "C" | "F" => {
+                if let [target] = mapping.as_slice() {
+                    offsets[character as usize] =
+                        i32::try_from(u32::from(*target))? - i32::try_from(u32::from(character))?;
+                }
+            }
+            "S" | "T" => {}
+            _ => return Err(format!("{path}:{}: invalid folding status", index + 1).into()),
+        }
+    }
+    block_table("CASE_FOLD_DELTAS", "i32", &offsets, ToString::to_string)
 }
 
 /// Reads a table input and checks its identifying header and completion marker.
