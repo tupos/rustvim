@@ -9,7 +9,9 @@ use rustvim_unicode::clusters::cluster_info;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
+use rustvim_unicode::width::WidthOptions;
 use rustvim_unicode::width::WidthOverride;
+use rustvim_unicode::width::character_cells_with_printability;
 use rustvim_unicode::width::overrides::WidthOverrides;
 use rustvim_unicode::width::overrides::WidthRange;
 
@@ -37,6 +39,8 @@ unsafe extern "C" {
     static mut p_tbidi: libc::c_int;
     /// C-owned emoji-width setting.
     static mut p_emoji: libc::c_int;
+    /// C-owned ambiguous-width option; null before native option initialization.
+    static mut p_ambw: *const libc::c_char;
 
     /// Returns display facts without decoding or reading a text buffer.
     fn rustvim_codepoint_properties(value: libc::c_int) -> NativeCodepointProperties;
@@ -67,13 +71,36 @@ pub struct NativeCellWidthRange {
     width: i64,
 }
 
-/// Queries the active Rust-owned overrides; negative values have no override.
+/// Applies the Rust character-width policy through the existing native ABI.
+///
+/// ASCII and negative values preserve the native one-cell shortcut. A null
+/// ambiwidth option uses the single-width default before options initialize.
+///
+/// # Safety
+///
+/// Call on the editor thread while native width options remain stable. A
+/// non-null p_ambw must point to a readable option string for this call.
 #[unsafe(no_mangle)]
-pub extern "C" fn rustvim_cellwidths_value(value: libc::c_int) -> libc::c_int {
-    u32::try_from(value)
-        .ok()
-        .and_then(|value| registered_context().lock_cell_widths().lookup(value))
-        .map_or(0, |width| usize::from(width) as libc::c_int)
+pub unsafe extern "C" fn utf_char2cells(value: libc::c_int) -> libc::c_int {
+    if value < 0x80 {
+        return 1;
+    }
+    let codepoint = u32::try_from(value).expect("non-ASCII native value is nonnegative");
+    // SAFETY: Native option storage is stable on the editor thread; a non-null
+    // ambiwidth pointer exposes its first byte. Only copied values escape.
+    let options = unsafe {
+        WidthOptions {
+            double_ambiguous: p_ambw
+                .as_ref()
+                .is_some_and(|first| i32::from(*first) == i32::from(b'd')),
+            emoji: p_emoji != 0,
+        }
+    };
+    let width = registered_context().lock_cell_widths().lookup(codepoint);
+    let cells = character_cells_with_printability(codepoint, options, width, || {
+        rustvim_unicode::ffi::utf_printable(value)
+    });
+    libc::c_int::try_from(cells).expect("native character widths fit in a C int")
 }
 
 /// Copies validated native entries into owned Rust storage and installs them.

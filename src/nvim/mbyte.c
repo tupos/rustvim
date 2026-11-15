@@ -440,47 +440,6 @@ static bool prop_is_emojilike(const utf8proc_property_t *prop)
          || prop->boundclass == UTF8PROC_BOUNDCLASS_REGIONAL_INDICATOR;
 }
 
-/// For UTF-8 character "c" return 2 for a double-width character, 1 for others.
-/// Returns 4 or 6 for an unprintable character.
-/// Is only correct for characters >= 0x80.
-/// When p_ambw is "double", return 2 for a character with East Asian Width
-/// class 'A'(mbiguous).
-int utf_char2cells(int c)
-  FUNC_ATTR_PURE
-{
-  if (c < 0x80) {
-    return 1;
-  }
-
-  if (!vim_isprintc(c)) {
-    assert(c <= 0xFFFF);
-    // unprintable is displayed either as <xx> or <xxxx>
-    return c > 0xFF ? 6 : 4;
-  }
-
-  int n = rustvim_cellwidths_value(c);
-  if (n != 0) {
-    return n;
-  }
-
-  const utf8proc_property_t *prop = utf8proc_get_property(c);
-
-  if (prop->charwidth == 2) {
-    return 2;
-  }
-  if (*p_ambw == 'd' && prop->ambiguous_width) {
-    return 2;
-  }
-
-  // Characters below 1F000 may be considered single width traditionally,
-  // making them double width causes problems.
-  if (p_emoji && c >= 0x1f000 && !prop->ambiguous_width && prop_is_emojilike(prop)) {
-    return 2;
-  }
-
-  return 1;
-}
-
 /// Supplies the native width policy and Unicode facts to the Rust cluster scanner.
 CharDisplayInfo rustvim_codepoint_properties(int c)
   FUNC_ATTR_PURE

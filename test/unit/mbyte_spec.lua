@@ -53,6 +53,32 @@ describe('mbyte', function()
     end)
   end)
 
+  describe('utf_char2cells', function()
+    itp('preserves signed shortcuts, escape widths, and legacy values', function()
+      for _, case in ipairs({
+        { -0x80000000, 1 },
+        { -1, 1 },
+        { 0, 1 },
+        { 0x09, 1 },
+        { 0x7f, 1 },
+        { 0x80, 4 },
+        { 0x9f, 4 },
+        { 0xa0, 1 },
+        { 0x903, 1 },
+        { 0x200d, 6 },
+        { 0x2764, 1 },
+        { 0x754c, 2 },
+        { 0xd800, 6 },
+        { 0xffff, 6 },
+        { 0x1f33e, 2 },
+        { 0x110000, 1 },
+        { 0x7fffffff, 1 },
+      }) do
+        eq(case[2], lib.utf_char2cells(case[1]), string.format('value %x', case[1]))
+      end
+    end)
+  end)
+
   describe('utf_ambiguous_width', function()
     itp('preserves ambiguity, emoji, and immediate VS16 handling', function()
       local vs16 = to_string({ 0xef, 0xb8, 0x8f })

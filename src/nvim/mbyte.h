@@ -82,8 +82,9 @@ typedef struct {
 /// Opaque Rust-owned previous table, consumed when an update is resolved.
 typedef struct CellWidthOverrides CellWidthOverrides;
 
-/// Returns a user width override, or zero when none matches.
-DLLEXPORT int rustvim_cellwidths_value(int c) REAL_FATTR_PURE;
+/// Returns one value's display width; ASCII and negative values occupy one cell.
+/// Unprintable non-ASCII values use four- or six-cell escapes.
+DLLEXPORT int utf_char2cells(int c) REAL_FATTR_PURE;
 /// Installs validated ranges and returns the previous Rust-owned table.
 /// Pass NULL for an empty replacement; resolve the returned table exactly once.
 DLLEXPORT CellWidthOverrides *rustvim_cellwidths_replace(const CellWidthRange *ranges, size_t size);

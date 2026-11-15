@@ -110,13 +110,29 @@ pub fn character_cells(
     options: WidthOptions,
     override_width: Option<WidthOverride>,
 ) -> usize {
+    character_cells_with_printability(value, options, override_width, || {
+        crate::printability::scalar(value)
+    })
+}
+
+/// Applies the same width policy using the caller's printability backend.
+///
+/// The check must report printability for value. It runs at most once and only
+/// after the ASCII and C1 shortcuts, allowing native callers to retain the
+/// accelerated dispatcher while the standalone API uses the scalar backend.
+pub fn character_cells_with_printability(
+    value: u32,
+    options: WidthOptions,
+    override_width: Option<WidthOverride>,
+    printable: impl FnOnce() -> bool,
+) -> usize {
     if value < 0x80 {
         return 1;
     }
     if value < 0xa0 {
         return 4;
     }
-    if !crate::printability::scalar(value) {
+    if !printable() {
         return 6;
     }
     if let Some(width) = override_width {
@@ -208,6 +224,7 @@ mod tests {
     use super::WidthOverride;
     use super::WidthProperties;
     use super::character_cells;
+    use super::character_cells_with_printability;
     use super::has_ambiguous_width;
     use super::has_ambiguous_width_iter;
 
@@ -230,6 +247,41 @@ mod tests {
             emoji: true,
         },
     ];
+
+    /// Backend dispatch is skipped for native shortcuts and precedes user overrides.
+    #[test]
+    fn custom_printability_preserves_shortcuts_and_precedence() {
+        let options = WidthOptions {
+            double_ambiguous: false,
+            emoji: false,
+        };
+        for (value, expected) in [(0, 1), (0x7f, 1), (0x80, 4), (0x9f, 4)] {
+            assert_eq!(
+                character_cells_with_printability(
+                    value,
+                    options,
+                    Some(WidthOverride::Double),
+                    || panic!("printability queried before the shortcut for {value:#x}"),
+                ),
+                expected,
+            );
+        }
+        let calls = std::cell::Cell::new(0);
+        assert_eq!(
+            character_cells_with_printability(0x200d, options, Some(WidthOverride::Double), || {
+                calls.set(calls.get() + 1);
+                false
+            }),
+            6,
+        );
+        assert_eq!(calls.get(), 1);
+        assert_eq!(
+            character_cells_with_printability(0x754c, options, Some(WidthOverride::Single), || {
+                true
+            }),
+            1,
+        );
+    }
 
     /// ASCII and unprintable values keep their caller-specific or escape widths.
     #[test]

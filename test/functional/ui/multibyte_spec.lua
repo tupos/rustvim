@@ -516,6 +516,38 @@ describe('multibyte rendering', function()
     expect_cells({ '¡', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '!', ' ' })
   end)
 
+  it('single codepoint widths follow options and user overrides', function()
+    for _, options in ipairs({
+      { 'noemoji', 'single', 1, 1 },
+      { 'emoji', 'single', 1, 2 },
+      { 'noemoji', 'double', 2, 1 },
+      { 'emoji', 'double', 2, 2 },
+    }) do
+      command('set ' .. options[1] .. ' ambiwidth=' .. options[2])
+      eq(options[3], fn.strwidth('¡'))
+      eq(options[3], fn.strwidth('🅰'))
+      eq(options[4], fn.strwidth('🇦'))
+      eq(2, fn.strwidth('界'))
+      eq(1, fn.strwidth('❤'))
+      eq(4, fn.strwidth(fn.nr2char(0x81)))
+      eq(6, fn.strwidth(fn.nr2char(0xfeff)))
+
+      fn.setcellwidths({
+        { 0xa1, 0xa1, 1 },
+        { 0x754c, 0x754c, 1 },
+        { 0x1f1e6, 0x1f1e6, 1 },
+        { 0x81, 0x81, 2 },
+        { 0xfeff, 0xfeff, 2 },
+      })
+      eq(1, fn.strwidth('¡'))
+      eq(1, fn.strwidth('界'))
+      eq(1, fn.strwidth('🇦'))
+      eq(4, fn.strwidth(fn.nr2char(0x81)))
+      eq(6, fn.strwidth(fn.nr2char(0xfeff)))
+      fn.setcellwidths({})
+    end
+  end)
+
   it('cell width overrides retain sorted ranges and large endpoints', function()
     fn.setcellwidths({
       { 0x1337, 0x1339, 2 },
