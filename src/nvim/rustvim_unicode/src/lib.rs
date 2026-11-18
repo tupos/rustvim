@@ -1,6 +1,6 @@
 //! Safe Unicode operations and Neovim-compatible byte handling.
 
-/// Unicode case folding with Neovim's single-codepoint result rule.
+/// Unicode case mapping and folding with Neovim's single-codepoint result rule.
 pub mod case;
 /// Unicode category predicates backed by vendored Unicode 18 data.
 pub mod classification;

@@ -33,7 +33,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <utf8proc.h>
 #include <uv.h>
 #include <wctype.h>
 
@@ -510,8 +509,7 @@ int utf_class(const int c)
 // invalid values or can't handle latin1 when the locale is C.
 // Speed is most important here.
 
-/// Return the upper-case equivalent of "a", which is a UCS-4 character.  Use
-/// simple case folding.
+/// Returns the uppercase equivalent of a codepoint according to 'casemap'.
 int mb_toupper(int a)
 {
   // If 'casemap' contains "keepascii" use ASCII style toupper().
@@ -528,7 +526,7 @@ int mb_toupper(int a)
     return TOUPPER_LOC(a);
   }
 
-  return utf8proc_toupper(a);
+  return rustvim_toupper(a);
 }
 
 bool mb_islower(int a)
@@ -536,8 +534,7 @@ bool mb_islower(int a)
   return mb_toupper(a) != a;
 }
 
-/// Return the lower-case equivalent of "a", which is a UCS-4 character.  Use
-/// simple case folding.
+/// Returns the lowercase equivalent of a codepoint according to 'casemap'.
 int mb_tolower(int a)
 {
   // If 'casemap' contains "keepascii" use ASCII style tolower().
@@ -554,7 +551,7 @@ int mb_tolower(int a)
     return TOLOWER_LOC(a);
   }
 
-  return utf8proc_tolower(a);
+  return rustvim_tolower(a);
 }
 
 bool mb_isupper(int a)

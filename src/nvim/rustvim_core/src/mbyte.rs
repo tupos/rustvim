@@ -69,6 +69,8 @@ mod tests {
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
     use rustvim_unicode::ffi::mb_ptr2char_adv;
+    use rustvim_unicode::ffi::rustvim_tolower;
+    use rustvim_unicode::ffi::rustvim_toupper;
     use rustvim_unicode::ffi::utf_ambiguous_width;
     use rustvim_unicode::ffi::utf_composinglike_pair;
     use rustvim_unicode::ffi::utf_fold;
@@ -102,6 +104,12 @@ mod tests {
         /// Applies the native printability ranges to any signed integer value.
         safe fn utf_printable(value: c_int) -> bool;
 
+        /// Provides native simple lowercase mappings for compatibility tests.
+        safe fn utf8proc_tolower(value: i32) -> i32;
+
+        /// Provides native simple uppercase mappings for compatibility tests.
+        safe fn utf8proc_toupper(value: i32) -> i32;
+
         /// Provides native full case folding for compatibility tests.
         ///
         /// # Safety
@@ -133,6 +141,24 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Both Rust case mappings preserve the native results for Unicode and legacy inputs.
+    #[test]
+    fn simple_case_mappings_match_unicode18_reference() {
+        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
+        for value in (0..=0x10ffff).chain([i32::MIN, -1, 0x110000, 9_000_000, i32::MAX]) {
+            assert_eq!(
+                rustvim_toupper(value),
+                utf8proc_toupper(value),
+                "uppercase {value:#x}"
+            );
+            assert_eq!(
+                rustvim_tolower(value),
+                utf8proc_tolower(value),
+                "lowercase {value:#x}"
+            );
+        }
     }
 
     /// Folding retains the former C policy for every Unicode value and legacy inputs.

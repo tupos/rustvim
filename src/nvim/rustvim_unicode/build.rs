@@ -148,6 +148,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(output.join("word_classes.rs"), generated)?;
     fs::write(output.join("widths.rs"), width_table(&source)?)?;
     fs::write(output.join("case_folding.rs"), case_folding_table()?)?;
+    fs::write(output.join("simple_case.rs"), simple_case_tables()?)?;
     Ok(())
 }
 
@@ -218,13 +219,7 @@ fn case_folding_table() -> Result<String, Box<dyn Error>> {
         let [codepoint, status, mapping, ""] = fields.as_slice() else {
             return Err(format!("{path}:{}: invalid case-folding record", index + 1).into());
         };
-        let parse = |value: &str| -> Result<char, Box<dyn Error>> {
-            let value = u32::from_str_radix(value, 16)
-                .map_err(|error| format!("{path}:{}: {error}", index + 1))?;
-            char::from_u32(value).ok_or_else(|| {
-                format!("{path}:{}: invalid Unicode scalar {value:#x}", index + 1).into()
-            })
-        };
+        let parse = |value| parse_case_scalar(path, index + 1, value);
         let character = parse(codepoint)?;
         let mapping = mapping
             .split_whitespace()
@@ -245,6 +240,62 @@ fn case_folding_table() -> Result<String, Box<dyn Error>> {
         }
     }
     block_table("CASE_FOLD_DELTAS", "i32", &offsets, ToString::to_string)
+}
+
+/// Generates the simple uppercase and lowercase offsets from UnicodeData.txt.
+///
+/// Missing mappings have a zero offset. The uppercase table preserves utf8proc's
+/// explicit sharp S mapping, which the Unicode data leaves empty.
+fn simple_case_tables() -> Result<String, Box<dyn Error>> {
+    let path = "data/18.0.0/UnicodeData.txt";
+    println!("cargo::rerun-if-changed={path}");
+    let source = fs::read_to_string(path)?;
+    // UnicodeData.txt ends with the last private-use record rather than an EOF comment.
+    if !source
+        .lines()
+        .last()
+        .is_some_and(|line| line.starts_with("10FFFD;"))
+    {
+        return Err(format!("{path}: incomplete table data").into());
+    }
+
+    let mut uppercase = vec![0_i32; CODEPOINT_COUNT];
+    let mut lowercase = vec![0_i32; CODEPOINT_COUNT];
+    for (line, record) in (1..).zip(source.lines()) {
+        let fields: Vec<_> = record.split(';').collect();
+        if fields.len() != 15 {
+            return Err(format!("{path}:{line}: expected 15 UnicodeData fields").into());
+        }
+        // Fields 12 and 13 hold the simple case mappings (zero-based).
+        let (upper, lower) = (fields[12], fields[13]);
+        if upper.is_empty() && lower.is_empty() {
+            continue;
+        }
+        let character = parse_case_scalar(path, line, fields[0])?;
+        for (mapping, offsets) in [(upper, &mut uppercase), (lower, &mut lowercase)] {
+            if !mapping.is_empty() {
+                let target = parse_case_scalar(path, line, mapping)?;
+                offsets[character as usize] = target as i32 - character as i32;
+            }
+        }
+    }
+    uppercase['ß' as usize] = 'ẞ' as i32 - 'ß' as i32;
+
+    let mut generated = block_table("UPPERCASE_DELTAS", "i32", &uppercase, ToString::to_string)?;
+    generated.push_str(&block_table(
+        "LOWERCASE_DELTAS",
+        "i32",
+        &lowercase,
+        ToString::to_string,
+    )?);
+    Ok(generated)
+}
+
+/// Parses a codepoint used as the source or target of a case mapping.
+fn parse_case_scalar(path: &str, line: usize, hex: &str) -> Result<char, Box<dyn Error>> {
+    let value = u32::from_str_radix(hex, 16).map_err(|error| format!("{path}:{line}: {error}"))?;
+    char::from_u32(value)
+        .ok_or_else(|| format!("{path}:{line}: invalid Unicode scalar {value:#x}").into())
 }
 
 /// Reads a table input and checks its identifying header and completion marker.

@@ -7,6 +7,8 @@ use std::ptr;
 use std::slice;
 
 use crate::case::fold;
+use crate::case::lowercase;
+use crate::case::uppercase;
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
@@ -257,10 +259,27 @@ pub unsafe extern "C" fn utf_composinglike(
 /// unchanged. The safe implementation leaves expanding folds unchanged too.
 #[unsafe(no_mangle)]
 pub extern "C" fn utf_fold(value: c_int) -> c_int {
+    map_case(value, fold)
+}
+
+/// Returns the locale-independent simple uppercase mapping for a native value.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustvim_toupper(value: c_int) -> c_int {
+    map_case(value, uppercase)
+}
+
+/// Returns the locale-independent simple lowercase mapping for a native value.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustvim_tolower(value: c_int) -> c_int {
+    map_case(value, lowercase)
+}
+
+/// Maps a native Unicode scalar and passes other integer values through unchanged.
+fn map_case(value: c_int, mapping: impl FnOnce(char) -> char) -> c_int {
     let Some(character) = u32::try_from(value).ok().and_then(char::from_u32) else {
         return value;
     };
-    c_int::try_from(u32::from(fold(character))).expect("Unicode scalars fit in a C int")
+    c_int::try_from(u32::from(mapping(character))).expect("Unicode scalars fit in a C int")
 }
 
 /// Applies Neovim's printability policy through the existing C ABI.
