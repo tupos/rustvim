@@ -150,7 +150,7 @@ mod tests {
             );
         }
         assert_eq!(
-            WidthRange::new(0x81..=0x80, Single),
+            WidthRange::new(std::ops::RangeInclusive::new(0x81, 0x80), Single),
             Err(WidthOverridesError::Empty {
                 start: 0x81,
                 end: 0x80,

@@ -325,7 +325,7 @@ fn block_table<T: Eq + Hash>(
     let mut block_ids = HashMap::new();
     let mut blocks = Vec::new();
     let mut indices = Vec::new();
-    for block in values.chunks_exact(BLOCK_SIZE) {
+    for block in values.as_chunks::<BLOCK_SIZE>().0 {
         let next = u16::try_from(blocks.len())?;
         let id = *block_ids.entry(block).or_insert_with(|| {
             blocks.push(block);

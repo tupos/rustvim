@@ -2855,7 +2855,7 @@ impl BorderStyle {
         let mut cells = [BorderCell::default(); BORDER_PART_COUNT];
         for (index, (cell, raw)) in cells
             .iter_mut()
-            .zip(chars.chunks_exact(MAX_SCHAR_SIZE))
+            .zip(chars.as_chunks::<MAX_SCHAR_SIZE>().0)
             .enumerate()
         {
             let len = raw.iter().position(|byte| *byte == 0)?;

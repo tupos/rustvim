@@ -218,7 +218,7 @@ unsafe fn native_grapheme_query(first: i32, second: i32, state: *mut i32) -> boo
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn utf_iscomposing(first: c_int, second: c_int, state: *mut i32) -> bool {
     // SAFETY: The caller provides valid optional native state storage.
-    if unsafe { native_grapheme_query(first as i32, second as i32, state) } {
+    if unsafe { native_grapheme_query(first, second, state) } {
         return true;
     }
     // SAFETY: The caller keeps C-owned options stable for this synchronous query.
