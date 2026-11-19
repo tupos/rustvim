@@ -1,9 +1,11 @@
 //! C boundary adapters for Neovim-compatible codepoint and indexing operations.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
+use std::ffi::c_void;
 use std::ptr;
 use std::slice;
 
@@ -20,6 +22,8 @@ use crate::decoding::sequence_len;
 use crate::decoding::validate;
 use crate::encoding::EncodedCodepoint;
 use crate::encoding::encoded_len;
+use crate::encoding_names;
+use crate::encoding_names::EncodingKind;
 use crate::graphemes::Cluster;
 use crate::graphemes::arabic_combines;
 use crate::graphemes::cluster_count;
@@ -47,6 +51,15 @@ unsafe extern "C" {
     static mut p_arshape: c_int;
     /// Nonzero when the terminal handles bidirectional text.
     static mut p_tbidi: c_int;
+}
+
+unsafe extern "C" {
+    /// Copies bytes into a NUL-terminated native allocation freed by xfree().
+    ///
+    /// # Safety
+    ///
+    /// The source must be non-null and readable for len bytes.
+    fn xmemdupz(data: *const c_void, len: usize) -> *mut c_void;
 }
 
 /// A native grapheme property or packed state has an unsupported representation.
@@ -308,6 +321,157 @@ pub unsafe extern "C" fn utf_strnicmp(
         Comparison::EndOfInput(Ordering::Greater) => 1,
         Comparison::Mismatch { first, second } => first - second,
     }
+}
+
+impl From<EncodingKind> for c_int {
+    /// Converts an encoding class to the property bits in mbyte_defs.h.
+    fn from(kind: EncodingKind) -> Self {
+        const ENC_8BIT: c_int = 0x01;
+        const ENC_DBCS: c_int = 0x02;
+        const ENC_UNICODE: c_int = 0x04;
+        const ENC_ENDIAN_B: c_int = 0x10;
+        const ENC_ENDIAN_L: c_int = 0x20;
+        const ENC_2BYTE: c_int = 0x40;
+        const ENC_4BYTE: c_int = 0x80;
+        const ENC_2WORD: c_int = 0x100;
+        const ENC_LATIN1: c_int = 0x200;
+        const ENC_LATIN9: c_int = 0x400;
+        const ENC_MACROMAN: c_int = 0x800;
+
+        match kind {
+            EncodingKind::SingleByte => ENC_8BIT,
+            EncodingKind::DoubleByte => ENC_DBCS,
+            EncodingKind::Utf8 => ENC_UNICODE,
+            EncodingKind::Ucs2Be => ENC_UNICODE | ENC_ENDIAN_B | ENC_2BYTE,
+            EncodingKind::Ucs2Le => ENC_UNICODE | ENC_ENDIAN_L | ENC_2BYTE,
+            EncodingKind::Ucs4Be => ENC_UNICODE | ENC_ENDIAN_B | ENC_4BYTE,
+            EncodingKind::Ucs4Le => ENC_UNICODE | ENC_ENDIAN_L | ENC_4BYTE,
+            EncodingKind::Utf16Be => ENC_UNICODE | ENC_ENDIAN_B | ENC_2WORD,
+            EncodingKind::Utf16Le => ENC_UNICODE | ENC_ENDIAN_L | ENC_2WORD,
+            EncodingKind::Latin1 => ENC_8BIT | ENC_LATIN1,
+            EncodingKind::Latin9 => ENC_8BIT | ENC_LATIN9,
+            EncodingKind::MacRoman => ENC_8BIT | ENC_MACROMAN,
+        }
+    }
+}
+
+/// Returns the property bits for a canonical native encoding name.
+///
+/// # Safety
+///
+/// name must point to a readable, immutable NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn enc_canon_props(name: *const c_char) -> c_int {
+    // SAFETY: The caller supplies the readable, immutable C string.
+    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let text = encoding_name_prefix(bytes);
+    let kind = if text.len() == bytes.len() {
+        encoding_names::kind(text)
+    } else {
+        encoding_names::prefix_kind(text)
+    };
+    kind.map_or(0, c_int::from)
+}
+
+/// Returns a pointer into the supplied name past a native encoding prefix.
+///
+/// # Safety
+///
+/// name must point to a readable NUL-terminated string. Its bytes must remain
+/// immutable during this call. The returned pointer borrows the same storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn enc_skip(name: *mut c_char) -> *mut c_char {
+    // SAFETY: The caller supplies the string and excludes concurrent writes.
+    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let text = encoding_name_prefix(bytes);
+    let offset = text.len() - encoding_names::skip_prefix(text).len();
+    // SAFETY: The prefix ends within the original string, including its NUL.
+    unsafe { name.add(offset) }
+}
+
+/// Normalizes an encoding name and returns a native allocation for xfree().
+///
+/// # Safety
+///
+/// name must point to a readable, immutable NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_normalize_encoding_name(name: *const c_char) -> *mut c_char {
+    // SAFETY: The caller supplies the readable, immutable C string.
+    let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let normalized = normalize_native_encoding_name(name);
+    // SAFETY: The normalized name has readable storage for all bytes copied.
+    unsafe { xmemdupz(normalized.as_ptr().cast(), normalized.len()).cast() }
+}
+
+/// Returns the longest UTF-8 prefix of a native encoding name.
+fn encoding_name_prefix(bytes: &[u8]) -> &str {
+    bytes.utf8_chunks().next().map_or("", |chunk| chunk.valid())
+}
+
+/// Normalizes native spelling without discarding bytes that are invalid UTF-8.
+fn normalize_native_encoding_name(bytes: &[u8]) -> Cow<'_, [u8]> {
+    if bytes.is_empty() {
+        return Cow::Borrowed(bytes);
+    }
+    let text = encoding_name_prefix(bytes);
+    let tail = &bytes[text.len()..];
+    if tail.is_empty() {
+        return match encoding_names::normalize(text) {
+            Cow::Borrowed(name) => Cow::Borrowed(name.as_bytes()),
+            Cow::Owned(name) => Cow::Owned(name.into_bytes()),
+        };
+    }
+
+    // An invalid byte prevents an exact match with any built-in name.
+    // Legacy prefix rewrites depend only on the valid bytes before it.
+    let mut normalized = encoding_names::normalize_spelling(text)
+        .into_owned()
+        .into_bytes();
+    normalized.extend(tail.iter().map(|&byte| match byte {
+        b'_' => b'-',
+        byte => byte.to_ascii_lowercase(),
+    }));
+    Cow::Owned(normalized)
+}
+
+/// The longest canonical spelling plus its NUL terminator.
+const COMPLETION_NAME_BYTES: usize = {
+    let mut longest = 0;
+    let mut index = 0;
+    while index < encoding_names::NAMES.len() {
+        let len = encoding_names::NAMES[index].len();
+        if len > longest {
+            longest = len;
+        }
+        index += 1;
+    }
+    longest + 1
+};
+
+/// NUL-terminated names that C can borrow after the completion callback returns.
+/// Built from the Rust names at compile time, with one row per completion index.
+static COMPLETION_NAMES: [[u8; COMPLETION_NAME_BYTES]; encoding_names::NAMES.len()] = {
+    let mut names = [[0; COMPLETION_NAME_BYTES]; encoding_names::NAMES.len()];
+    let mut index = 0;
+    while index < names.len() {
+        let source = encoding_names::NAMES[index].as_bytes();
+        let (destination, _) = names[index].split_at_mut(source.len());
+        destination.copy_from_slice(source);
+        index += 1;
+    }
+    names
+};
+
+/// Returns an encoding completion as a borrowed, read-only name or null.
+/// The native completion callback uses a mutable pointer type and reads the name.
+#[unsafe(no_mangle)]
+pub extern "C" fn get_encoding_name(_expand: *mut c_void, index: c_int) -> *mut c_char {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| COMPLETION_NAMES.get(index))
+        .map_or_else(ptr::null_mut, |name| {
+            name.as_ptr().cast::<c_char>().cast_mut()
+        })
 }
 
 /// Checks whether punctuation suppresses a join space through the C ABI.
@@ -1166,6 +1330,7 @@ mod tests {
     use super::codepoint_bounds;
     use super::mb_utf_index_to_bytes;
     use super::mb_utflen;
+    use super::normalize_native_encoding_name;
     use super::read_cluster_len;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
@@ -1186,6 +1351,25 @@ mod tests {
     use super::utf_strnicmp;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// Invalid byte names retain their bytes and use ASCII spelling rules.
+    #[test]
+    fn encoding_names_preserve_invalid_bytes_at_the_boundary() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"\xff_A", b"\xff-a"),
+            (b"8BIT_Private_\xff", b"8bit-private-\xff"),
+            (b"UTF8\xff", b"utf8\xff"),
+            (b"2byte-ISO8859\xff_A", b"2byte-iso-8859\xff-a"),
+            (b"8bit-microsoft-cp\xff", b"8bit-cp\xff"),
+        ];
+        for &(name, expected) in cases {
+            assert_eq!(
+                normalize_native_encoding_name(name).as_ref(),
+                expected,
+                "{name:?}"
+            );
+        }
+    }
 
     /// Non-scalars impose no punctuation restriction on either side of a break.
     #[test]

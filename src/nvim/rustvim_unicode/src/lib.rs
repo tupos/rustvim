@@ -7,6 +7,7 @@ pub mod classification;
 pub mod clusters;
 pub mod decoding;
 pub mod encoding;
+mod encoding_names;
 pub mod ffi;
 pub mod graphemes;
 pub mod indexing;

@@ -14,7 +14,8 @@ enum {
   MB_MAXCHAR = 6,
 };
 
-/// properties used in enc_canon_table[] (first three mutually exclusive)
+/// Encoding property bits returned by enc_canon_props().
+/// The first three are mutually exclusive.
 enum {
   ENC_8BIT     = 0x01,
   ENC_DBCS     = 0x02,

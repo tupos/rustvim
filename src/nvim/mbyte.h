@@ -103,6 +103,16 @@ DLLEXPORT int utf_fold(int c) REAL_FATTR_PURE;
 DLLEXPORT int utf_strnicmp(const char *s1, const char *s2, size_t n1, size_t n2)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Returns the native properties of a canonical encoding name.
+DLLEXPORT int enc_canon_props(const char *name) REAL_FATTR_PURE;
+/// Returns a pointer past a leading 2byte- or 8bit- prefix.
+DLLEXPORT char *enc_skip(char *name) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+/// Normalizes an encoding name and returns a string owned by the C caller.
+char *rustvim_normalize_encoding_name(const char *name)
+  REAL_FATTR_NONNULL_ALL REAL_FATTR_NONNULL_RET;
+/// Returns a borrowed encoding name for completion, or NULL after the last entry.
+DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
+
 /// Returns true when punctuation suppresses the space inserted by a line join.
 DLLEXPORT bool utf_eat_space(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
 /// Returns true when a formatted line can start with this value.
