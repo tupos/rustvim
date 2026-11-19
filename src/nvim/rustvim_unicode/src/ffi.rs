@@ -1,13 +1,17 @@
 //! C boundary adapters for Neovim-compatible codepoint and indexing operations.
 
+use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ptr;
 use std::slice;
 
+use crate::case::Comparison;
+use crate::case::compare_ignore_case;
 use crate::case::fold;
 use crate::case::lowercase;
+use crate::case::map_case;
 use crate::case::uppercase;
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
@@ -274,12 +278,35 @@ pub extern "C" fn rustvim_tolower(value: c_int) -> c_int {
     map_case(value, lowercase)
 }
 
-/// Maps a native Unicode scalar and passes other integer values through unchanged.
-fn map_case(value: c_int, mapping: impl FnOnce(char) -> char) -> c_int {
-    let Some(character) = u32::try_from(value).ok().and_then(char::from_u32) else {
-        return value;
+/// Compares strings case-insensitively through independent native byte limits.
+///
+/// # Safety
+///
+/// For each nonzero limit, the corresponding pointer must be non-null and
+/// readable and immutable for that many bytes or through the first NUL,
+/// whichever comes first. A zero limit does not access its pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_strnicmp(
+    first: *const c_char,
+    second: *const c_char,
+    first_len: usize,
+    second_len: usize,
+) -> c_int {
+    let bytes = |input: *const c_char, limit| {
+        (0..limit)
+            .map(move |offset| {
+                // SAFETY: The limit and take_while keep reads within the
+                // readable prefix through the first NUL.
+                unsafe { *input.cast::<u8>().add(offset) }
+            })
+            .take_while(|&byte| byte != 0)
     };
-    c_int::try_from(u32::from(mapping(character))).expect("Unicode scalars fit in a C int")
+    match compare_ignore_case(bytes(first, first_len), bytes(second, second_len)) {
+        Comparison::EndOfInput(Ordering::Less) => -1,
+        Comparison::EndOfInput(Ordering::Equal) => 0,
+        Comparison::EndOfInput(Ordering::Greater) => 1,
+        Comparison::Mismatch { first, second } => first - second,
+    }
 }
 
 /// Applies Neovim's printability policy through the existing C ABI.
@@ -1127,8 +1154,69 @@ mod tests {
     use super::utf_ptr2char;
     use super::utf_ptr2len;
     use super::utf_ptr2len_len;
+    use super::utf_strnicmp;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// Checks exact C results, including byte fallback and legacy end markers.
+    #[test]
+    fn comparison_preserves_neovim_byte_rules() {
+        let cases: &[(&[u8], &[u8], i32)] = &[
+            (b"A", b"Z", -25),
+            ("K".as_bytes(), b"k", 0),
+            ("Ã".as_bytes(), "ã".as_bytes(), 0),
+            (b"A\0x", b"a\0Y", 0),
+            (b"\xc0\x80Z", b"", 0),
+            (b"a", b"a\x80", -1),
+            (b"\xc3", "Ã".as_bytes(), -1),
+            (b"\xe0\x83\xa0", "à".as_bytes(), 29),
+            (b"abc\x80DEF", b"ABC\x80def", -32),
+            ("Ｚ".as_bytes(), b"\xef\xbc\xff", 1),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf", b"a", i32::MAX - 97),
+        ];
+
+        for &(first, second, expected) in cases {
+            // SAFETY: Each byte limit is the corresponding slice's length.
+            let (actual, reversed) = unsafe {
+                (
+                    utf_strnicmp(
+                        first.as_ptr().cast(),
+                        second.as_ptr().cast(),
+                        first.len(),
+                        second.len(),
+                    ),
+                    utf_strnicmp(
+                        second.as_ptr().cast(),
+                        first.as_ptr().cast(),
+                        second.len(),
+                        first.len(),
+                    ),
+                )
+            };
+            assert_eq!(actual, expected, "{first:x?} {second:x?}");
+            assert_eq!(reversed, -expected, "{second:x?} {first:x?}");
+        }
+    }
+
+    /// Checks independently bounded, NUL-terminated, and empty native inputs.
+    #[test]
+    fn comparison_reads_only_within_each_native_input() {
+        let kelvin = "K".as_bytes();
+        let lower = c"k";
+        // SAFETY: kelvin supplies the exact counted bytes and lower has a NUL
+        // terminator. The null pointer is passed with a zero limit.
+        unsafe {
+            assert_eq!(
+                utf_strnicmp(kelvin.as_ptr().cast(), lower.as_ptr(), 3, usize::MAX),
+                0
+            );
+            assert_eq!(
+                utf_strnicmp(kelvin.as_ptr().cast(), lower.as_ptr(), 2, 1),
+                119
+            );
+            assert_eq!(utf_strnicmp(std::ptr::null(), lower.as_ptr(), 0, 1), -1);
+        }
+    }
 
     /// Compares every BMP bit pattern, excluding U+070F handled by the entrypoint.
     #[cfg(any(

@@ -72,25 +72,28 @@ pub const fn sequence_len(first: u8) -> Result<usize, DecodeError> {
 /// a malformed prefix is distinguishable from one that only needs more data.
 /// Bytes after the first complete sequence are ignored.
 pub fn decode(input: &[u8]) -> Result<DecodedCodepoint, DecodeError> {
-    let first = input.first().copied().ok_or(DecodeError::EmptyInput)?;
+    let (&first, remaining) = input.split_first().ok_or(DecodeError::EmptyInput)?;
+    decode_after_first(first, remaining.iter().copied())
+}
+
+/// Completes one sequence after reading its leading byte.
+/// Stops at the first invalid continuation or after the sequence's last byte.
+pub(crate) fn decode_after_first(
+    first: u8,
+    mut remaining: impl Iterator<Item = u8>,
+) -> Result<DecodedCodepoint, DecodeError> {
     let len = sequence_len(first)?;
-    let available = input.len().min(len);
     let mut value = u32::from(first & (u8::MAX >> len));
 
-    for (index, &byte) in input[1..available].iter().enumerate() {
+    for offset in 1..len {
+        let byte = remaining.next().ok_or(DecodeError::IncompleteSequence {
+            required: len,
+            available: offset,
+        })?;
         if byte & 0xc0 != 0x80 {
-            return Err(DecodeError::InvalidContinuationByte {
-                offset: index + 1,
-                byte,
-            });
+            return Err(DecodeError::InvalidContinuationByte { offset, byte });
         }
         value = (value << 6) | u32::from(byte & 0x3f);
-    }
-    if available < len {
-        return Err(DecodeError::IncompleteSequence {
-            required: len,
-            available,
-        });
     }
 
     Ok(DecodedCodepoint { value, len })

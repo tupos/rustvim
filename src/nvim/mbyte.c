@@ -442,58 +442,6 @@ schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
   return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
 }
 
-// Convert a UTF-8 byte sequence to a wide character.
-// String is assumed to be terminated by NUL or after "n" bytes, whichever
-// comes first.
-// The function is safe in the sense that it never accesses memory beyond the
-// first "n" bytes of "s".
-//
-// On success, returns decoded codepoint, advances "s" to the beginning of
-// next character and decreases "n" accordingly.
-//
-// If end of string was reached, returns 0 and, if "n" > 0, advances "s" past
-// NUL byte.
-//
-// If byte sequence is illegal or incomplete, returns -1 and does not advance
-// "s".
-static int utf_safe_read_char_adv(const char **s, size_t *n)
-  FUNC_ATTR_NONNULL_ARG(2)
-{
-  if (*n == 0) {  // end of buffer
-    return 0;
-  }
-
-  uint8_t k = utf8len_tab_zero[(uint8_t)(**s)];
-
-  if (k == 1) {
-    // ASCII character or NUL
-    (*n)--;
-    return (uint8_t)(*(*s)++);
-  }
-
-  if (k <= *n) {
-    // We have a multibyte sequence and it isn't truncated by buffer
-    // limits so utf_ptr2char() is safe to use. Or the first byte is
-    // illegal (k=0), and it's also safe to use utf_ptr2char().
-    int c = utf_ptr2char(*s);
-
-    // On failure, utf_ptr2char() returns the first byte, so here we
-    // check equality with the first byte. The only non-ASCII character
-    // which equals the first byte of its own UTF-8 representation is
-    // U+00C3 (UTF-8: 0xC3 0x83), so need to check that special case too.
-    // It's safe even if n=1, else we would have k=2 > n.
-    if (c != (int)((uint8_t)(**s)) || (c == 0xC3 && (uint8_t)(*s)[1] == 0x83)) {
-      // byte sequence was successfully decoded
-      *s += k;
-      *n -= k;
-      return c;
-    }
-  }
-
-  // byte sequence is incomplete or illegal
-  return -1;
-}
-
 // Get class of a Unicode character.
 // 0: white space
 // 1: punctuation
@@ -563,80 +511,6 @@ bool mb_isalpha(int a)
   FUNC_ATTR_WARN_UNUSED_RESULT
 {
   return mb_islower(a) || mb_isupper(a);
-}
-
-int utf_strnicmp(const char *s1, const char *s2, size_t n1, size_t n2)
-  FUNC_ATTR_PURE FUNC_ATTR_WARN_UNUSED_RESULT
-{
-  int c1, c2;
-  char buffer[6];
-
-  while (true) {
-    c1 = utf_safe_read_char_adv(&s1, &n1);
-    c2 = utf_safe_read_char_adv(&s2, &n2);
-
-    if (c1 <= 0 || c2 <= 0) {
-      break;
-    }
-
-    if (c1 == c2) {
-      continue;
-    }
-
-    int cdiff = utf_fold(c1) - utf_fold(c2);
-    if (cdiff != 0) {
-      return cdiff;
-    }
-  }
-
-  // some string ended or has an incomplete/illegal character sequence
-
-  if (c1 == 0 || c2 == 0) {
-    // some string ended. shorter string is smaller
-    if (c1 == 0 && c2 == 0) {
-      return 0;
-    }
-    return c1 == 0 ? -1 : 1;
-  }
-
-  // Continue with bytewise comparison to produce some result that
-  // would make comparison operations involving this function transitive.
-  //
-  // If only one string had an error, comparison should be made with
-  // folded version of the other string. In this case it is enough
-  // to fold just one character to determine the result of comparison.
-
-  if (c1 != -1 && c2 == -1) {
-    n1 = (size_t)utf_char2bytes(utf_fold(c1), buffer);
-    s1 = buffer;
-  } else if (c2 != -1 && c1 == -1) {
-    n2 = (size_t)utf_char2bytes(utf_fold(c2), buffer);
-    s2 = buffer;
-  }
-
-  while (n1 > 0 && n2 > 0 && *s1 != NUL && *s2 != NUL) {
-    int cdiff = (int)((uint8_t)(*s1)) - (int)((uint8_t)(*s2));
-    if (cdiff != 0) {
-      return cdiff;
-    }
-
-    s1++;
-    s2++;
-    n1--;
-    n2--;
-  }
-
-  if (n1 > 0 && *s1 == NUL) {
-    n1 = 0;
-  }
-  if (n2 > 0 && *s2 == NUL) {
-    n2 = 0;
-  }
-
-  if (n1 == 0 && n2 == 0) {
-    return 0;
-  }
-  return n1 == 0 ? -1 : 1;
 }
 
 #ifdef MSWIN

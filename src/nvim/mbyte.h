@@ -98,6 +98,11 @@ DLLEXPORT void rustvim_cellwidths_list(typval_T *rettv) REAL_FATTR_NONNULL_ALL;
 /// Expanding folds, invalid codepoints, and legacy values remain unchanged.
 DLLEXPORT int utf_fold(int c) REAL_FATTR_PURE;
 
+/// Compares case-folded values within independent byte limits or until NUL.
+/// Malformed sequences use unsigned byte comparison.
+DLLEXPORT int utf_strnicmp(const char *s1, const char *s2, size_t n1, size_t n2)
+  REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Applies the internal uppercase mapping to one codepoint, independent of locale.
 int rustvim_toupper(int c) REAL_FATTR_CONST;
 /// Applies the internal lowercase mapping to one codepoint, independent of locale.
