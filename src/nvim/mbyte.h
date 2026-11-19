@@ -103,6 +103,15 @@ DLLEXPORT int utf_fold(int c) REAL_FATTR_PURE;
 DLLEXPORT int utf_strnicmp(const char *s1, const char *s2, size_t n1, size_t n2)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Returns true when punctuation suppresses the space inserted by a line join.
+DLLEXPORT bool utf_eat_space(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
+/// Returns true when a formatted line can start with this value.
+DLLEXPORT bool utf_allow_break_before(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
+/// Returns true when a formatted line can end with this value.
+DLLEXPORT bool utf_allow_break_after(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
+/// Returns true when wrapping can split between the two values.
+DLLEXPORT bool utf_allow_break(int first, int second) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Applies the internal uppercase mapping to one codepoint, independent of locale.
 int rustvim_toupper(int c) REAL_FATTR_CONST;
 /// Applies the internal lowercase mapping to one codepoint, independent of locale.

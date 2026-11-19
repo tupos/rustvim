@@ -38,6 +38,7 @@ use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
 use crate::indexing::measure_prefix;
+use crate::punctuation;
 use crate::words::WordClass;
 
 // Native option storage remains owned by the C option subsystem.
@@ -307,6 +308,30 @@ pub unsafe extern "C" fn utf_strnicmp(
         Comparison::EndOfInput(Ordering::Greater) => 1,
         Comparison::Mismatch { first, second } => first - second,
     }
+}
+
+/// Checks whether punctuation suppresses a join space through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_eat_space(value: c_int) -> bool {
+    punctuation::suppresses_join_space(value)
+}
+
+/// Checks whether a value can begin a wrapped line through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_allow_break_before(value: c_int) -> bool {
+    punctuation::allows_break_before(value)
+}
+
+/// Checks whether a value can end a wrapped line through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_allow_break_after(value: c_int) -> bool {
+    punctuation::allows_break_after(value)
+}
+
+/// Checks whether wrapping can split between two values through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_allow_break(first: c_int, second: c_int) -> bool {
+    punctuation::allows_break_between(first, second)
 }
 
 /// Applies Neovim's printability policy through the existing C ABI.
@@ -1142,6 +1167,9 @@ mod tests {
     use super::mb_utf_index_to_bytes;
     use super::mb_utflen;
     use super::read_cluster_len;
+    use super::utf_allow_break;
+    use super::utf_allow_break_after;
+    use super::utf_allow_break_before;
     use super::utf_ambiguous_width;
     use super::utf_byte2len;
     use super::utf_char2bytes;
@@ -1149,6 +1177,7 @@ mod tests {
     use super::utf_class_tab;
     use super::utf_cp_bounds;
     use super::utf_cp_bounds_len;
+    use super::utf_eat_space;
     use super::utf_iscomposing_first;
     use super::utf_ptr2_char_info;
     use super::utf_ptr2char;
@@ -1157,6 +1186,19 @@ mod tests {
     use super::utf_strnicmp;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// Non-scalars impose no punctuation restriction on either side of a break.
+    #[test]
+    fn punctuation_exports_preserve_non_scalar_values() {
+        for value in [i32::MIN, -1, 0xd800, 0x110000, i32::MAX] {
+            assert!(!utf_eat_space(value));
+            assert!(utf_allow_break_before(value));
+            assert!(utf_allow_break_after(value));
+            assert!(utf_allow_break(value, value));
+            assert!(!utf_allow_break(0x300c, value)); // 「 stays with the next value.
+            assert!(!utf_allow_break(value, 0x300d)); // 」 stays with the previous value.
+        }
+    }
 
     /// Checks exact C results, including byte fallback and legacy end markers.
     #[test]
