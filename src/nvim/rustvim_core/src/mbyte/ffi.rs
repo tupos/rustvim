@@ -38,10 +38,6 @@ unsafe extern "C" {
     fn tv_list_append_number(list: *mut libc::c_void, value: i64);
     /// Appends a native list and increments its reference count.
     fn tv_list_append_list(list: *mut libc::c_void, entry: *mut libc::c_void);
-
-    /// Returns the process-lifetime native Unicode version string.
-    #[cfg(test)]
-    fn utf8proc_unicode_version() -> *const libc::c_char;
 }
 
 /// C ABI of one temporary CellWidthRange from mbyte.h.
@@ -220,13 +216,6 @@ pub(super) fn codepoint_properties(value: u32) -> CodepointProperties {
         _ => super::character_cells(value, width_options()),
     };
     CodepointProperties::new(value, cells)
-}
-
-/// Borrows the native library's immutable Unicode-version string.
-#[cfg(test)]
-pub(super) fn unicode_version() -> &'static CStr {
-    // SAFETY: utf8proc guarantees an immutable, non-null, process-lifetime C string.
-    unsafe { CStr::from_ptr(utf8proc_unicode_version()) }
 }
 
 /// C representation of one decoded value and its source length.

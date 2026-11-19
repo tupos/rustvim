@@ -60,8 +60,6 @@ mod tests {
     use std::ffi::c_char;
     use std::ffi::c_int;
 
-    use rustvim_unicode::classification::is_assigned;
-    use rustvim_unicode::clusters::CodepointProperties;
     use rustvim_unicode::decoding::DecodeError;
     use rustvim_unicode::ffi::mb_charlen;
     use rustvim_unicode::ffi::mb_charlen_len;
@@ -69,60 +67,15 @@ mod tests {
     use rustvim_unicode::ffi::mb_off_next;
     use rustvim_unicode::ffi::mb_prevptr;
     use rustvim_unicode::ffi::mb_ptr2char_adv;
-    use rustvim_unicode::ffi::rustvim_tolower;
-    use rustvim_unicode::ffi::rustvim_toupper;
-    use rustvim_unicode::ffi::utf_ambiguous_width;
     use rustvim_unicode::ffi::utf_composinglike_pair;
-    use rustvim_unicode::ffi::utf_fold;
     use rustvim_unicode::ffi::utf_has_composing_char;
     use rustvim_unicode::ffi::utf_isalnum;
     use rustvim_unicode::ffi::utf_iscomposing_legacy;
     use rustvim_unicode::ffi::utf_last_composing_char;
-    use rustvim_unicode::width::WidthProperties;
-
-    use super::ffi;
 
     unsafe extern "C" {
-        /// Supplies native grapheme decisions and packed properties as a test oracle.
-        ///
-        /// The reference keeps state storage aligned and writable for the call.
-        safe fn utf8proc_grapheme_break_stateful(
-            first: c_int,
-            second: c_int,
-            state: &mut i32,
-        ) -> bool;
-
-        /// Supplies the native Unicode category solely as a compatibility-test oracle.
-        safe fn utf8proc_category(value: c_int) -> c_int;
-
-        /// Supplies the intrinsic native width for every signed integer input.
-        safe fn utf8proc_charwidth(value: c_int) -> c_int;
-
-        /// Supplies the native East Asian ambiguity flag for every signed integer input.
-        safe fn utf8proc_charwidth_ambiguous(value: c_int) -> bool;
-
         /// Applies the native printability ranges to any signed integer value.
         safe fn utf_printable(value: c_int) -> bool;
-
-        /// Provides native simple lowercase mappings for compatibility tests.
-        safe fn utf8proc_tolower(value: i32) -> i32;
-
-        /// Provides native simple uppercase mappings for compatibility tests.
-        safe fn utf8proc_toupper(value: i32) -> i32;
-
-        /// Provides native full case folding for compatibility tests.
-        ///
-        /// # Safety
-        ///
-        /// output must expose capacity writable i32 entries. State may be null
-        /// when options do not request grapheme boundaries.
-        fn utf8proc_decompose_char(
-            value: c_int,
-            output: *mut i32,
-            capacity: isize,
-            options: u32,
-            state: *mut i32,
-        ) -> isize;
 
         /// Queries the current native grapheme algorithm with its 32-bit state.
         ///
@@ -143,126 +96,6 @@ mod tests {
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
     }
 
-    /// Both Rust case mappings preserve the native results for Unicode and legacy inputs.
-    #[test]
-    fn simple_case_mappings_match_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for value in (0..=0x10ffff).chain([i32::MIN, -1, 0x110000, 9_000_000, i32::MAX]) {
-            assert_eq!(
-                rustvim_toupper(value),
-                utf8proc_toupper(value),
-                "uppercase {value:#x}"
-            );
-            assert_eq!(
-                rustvim_tolower(value),
-                utf8proc_tolower(value),
-                "lowercase {value:#x}"
-            );
-        }
-    }
-
-    /// Folding retains the former C policy for every Unicode value and legacy inputs.
-    #[test]
-    fn folding_matches_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for value in (0..=0x10ffff).chain([i32::MIN, -1, 0x110000, 9_000_000, i32::MAX]) {
-            let expected = if value < 0x80 {
-                if (0x41..=0x5a).contains(&value) {
-                    value + 32
-                } else {
-                    value
-                }
-            } else if matches!(value, 0xdf | 0x130) {
-                value
-            } else {
-                let mut folded = 0;
-                // SAFETY: The output has capacity for one i32. UTF8PROC_CASEFOLD
-                // alone does not use grapheme state, so that pointer may be null.
-                let length = unsafe {
-                    utf8proc_decompose_char(value, &mut folded, 1, 1 << 10, std::ptr::null_mut())
-                };
-                if length == 1 { folded } else { value }
-            };
-            assert_eq!(utf_fold(value), expected, "folding {value:#x}");
-        }
-    }
-
-    /// Every scalar retains native ambiguity and emoji flags through the C ABI.
-    #[test]
-    fn ambiguous_width_export_matches_native_properties() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for character in (0..=0x10ffff).filter_map(char::from_u32) {
-            let mut state = 0;
-            utf8proc_grapheme_break_stateful(0x41, character as c_int, &mut state);
-            // An ASCII base exposes the next character's boundary class in native state.
-            let emoji = matches!(state & 0xff, 11 | 19);
-            let expected = !character.is_ascii()
-                && (utf8proc_charwidth_ambiguous(character as c_int) || emoji);
-            let mut bytes = [0; 4 + 1];
-            let len = character.encode_utf8(&mut bytes).len();
-            assert_eq!(
-                rustvim_unicode::width::has_ambiguous_width(&bytes[..len]),
-                expected,
-                "safe query U+{:04X}",
-                u32::from(character),
-            );
-            // SAFETY: The standard UTF-8 scalar and its terminator are immutable,
-            // and the adapter stops at that NUL if no property establishes ambiguity.
-            assert_eq!(
-                unsafe { utf_ambiguous_width(bytes.as_ptr().cast()) },
-                expected,
-                "C ABI U+{:04X}",
-                u32::from(character),
-            );
-        }
-    }
-
-    /// Display flags agree with the native data, including non-scalar values.
-    #[test]
-    fn display_properties_match_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for value in (0..=0x10ffff).chain([0x110000, i32::MAX]) {
-            let mut state = 0;
-            utf8proc_grapheme_break_stateful(0x41, value, &mut state);
-            let properties = CodepointProperties::new(
-                u32::try_from(value).expect("reference values are nonnegative"),
-                1,
-            );
-            // An ASCII base exposes the next boundary class in the low byte.
-            assert_eq!(
-                properties.emoji_like,
-                matches!(state & 0xff, 11 | 19),
-                "emoji flag for {value:#x}",
-            );
-            assert_eq!(
-                properties.spacing_mark,
-                state & 0xff == 12,
-                "spacing-mark flag for {value:#x}",
-            );
-        }
-    }
-
-    /// Both width properties match the pinned native data for every Unicode scalar.
-    #[test]
-    fn widths_match_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for character in (0..=0x10ffff).filter_map(char::from_u32) {
-            let actual = WidthProperties::from(character);
-            assert_eq!(
-                usize::from(actual.width),
-                utf8proc_charwidth(character as c_int) as usize,
-                "width U+{:04X}",
-                u32::from(character),
-            );
-            assert_eq!(
-                actual.ambiguous,
-                utf8proc_charwidth_ambiguous(character as c_int),
-                "ambiguity U+{:04X}",
-                u32::from(character),
-            );
-        }
-    }
-
     /// Every Unicode value has the same printability through the C ABI and scalar Rust policy.
     #[test]
     fn printability_export_matches_scalar_policy() {
@@ -271,39 +104,6 @@ mod tests {
                 utf_printable(value),
                 rustvim_unicode::printability::scalar(value as u32),
                 "U+{value:04X}"
-            );
-        }
-    }
-
-    /// Every Unicode codepoint preserves the existing category results through the C ABI.
-    #[test]
-    fn category_exports_match_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for value in 0..=0x10ffff {
-            let category = utf8proc_category(value);
-            assert_eq!(
-                utf_iscomposing_legacy(value),
-                matches!(category, 6 | 8),
-                "legacy composing U+{value:04X}"
-            );
-            assert_eq!(
-                utf_isalnum(value),
-                (1..=11).contains(&category),
-                "alphanumeric U+{value:04X}"
-            );
-        }
-    }
-
-    /// Assignment for every scalar agrees with the pinned native Unicode category data.
-    #[test]
-    fn assignment_matches_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for character in (0..=0x10ffff).filter_map(char::from_u32) {
-            assert_eq!(
-                is_assigned(character),
-                utf8proc_category(character as c_int) != 0,
-                "U+{:04X}",
-                u32::from(character)
             );
         }
     }
@@ -323,22 +123,6 @@ mod tests {
         ] {
             assert!(!utf_iscomposing_legacy(value), "{value:#x}");
             assert!(!utf_isalnum(value), "{value:#x}");
-        }
-    }
-
-    /// An ASCII base reveals each codepoint's boundary and Indic classes in packed state.
-    #[test]
-    fn grapheme_properties_match_unicode18_reference() {
-        assert_eq!(ffi::unicode_version().to_bytes(), b"18.0.0");
-        for value in (0..=0x10ffff).chain([i32::MIN, -1, 0x110000, i32::MAX]) {
-            let mut native_state = 0;
-            let expected = !utf8proc_grapheme_break_stateful(0x41, value, &mut native_state);
-            let mut rust_state = 0;
-            // SAFETY: The state is an aligned writable slot initialized to zero,
-            // and native Arabic options remain stable throughout this call.
-            let actual = unsafe { utf_iscomposing(0x41, value, &mut rust_state) };
-            assert_eq!(actual, expected, "boundary for {value:#x}");
-            assert_eq!(rust_state, native_state, "properties for {value:#x}");
         }
     }
 
@@ -483,16 +267,6 @@ mod tests {
             );
             assert_eq!(state, stored);
         }
-    }
-
-    /// Detects Unicode table mismatches when either native or Rust dependencies change.
-    #[test]
-    fn native_unicode_version_matches_rust_graphemes() {
-        let native = ffi::unicode_version()
-            .to_str()
-            .expect("the native Unicode version is ASCII");
-        let (major, minor, patch) = rustvim_unicode::graphemes::UNICODE_VERSION;
-        assert_eq!(native, format!("{major}.{minor}.{patch}"));
     }
 
     /// Pair exports accept independent, overlapping, and nonadjacent positions.

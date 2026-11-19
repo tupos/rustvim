@@ -14,7 +14,6 @@ local repos = {
   'libuv/libuv',
   'luvit/luv',
   'neovim/unibilium',
-  'juliastrings/utf8proc',
   'tree-sitter/tree-sitter',
   'tree-sitter-grammars/tree-sitter-c',
   'tree-sitter-grammars/tree-sitter-diff',

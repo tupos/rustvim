@@ -22,7 +22,6 @@ pub const SystemIntegrationOptions = packed struct {
     lua: bool,
     tree_sitter: bool,
     unibilium: bool,
-    utf8proc: bool,
     uv: bool,
 };
 
@@ -101,7 +100,6 @@ pub fn build(b: *std.Build) !void {
         .lua = b.systemIntegrationOption("lua", .{}),
         .tree_sitter = b.systemIntegrationOption("tree-sitter", .{}),
         .unibilium = b.systemIntegrationOption("unibilium", .{}),
-        .utf8proc = b.systemIntegrationOption("utf8proc", .{}),
         .uv = b.systemIntegrationOption("uv", .{}),
     };
     const ci_build = b.option(bool, "ci-build", "CI build") orelse false;
@@ -169,11 +167,6 @@ pub fn build(b: *std.Build) !void {
         .optimize = optimize,
     }) else null;
 
-    const utf8proc = if (sys_opts.utf8proc) null else b.lazyDependency("utf8proc", .{
-        .target = target,
-        .optimize = optimize,
-    });
-
     const unibilium = if (use_unibilium and !sys_opts.unibilium) b.lazyDependency("unibilium", .{
         .target = target,
         .optimize = optimize,
@@ -185,9 +178,6 @@ pub fn build(b: *std.Build) !void {
         .target = target,
         .optimize = optimize_ts,
     });
-
-    if (utf8proc) |dep|
-        addEmscriptenIncludes(emscripten_include, dep.artifact("utf8proc"));
 
     if (unibilium) |dep|
         addEmscriptenIncludes(emscripten_include, dep.artifact("unibilium"));
@@ -432,11 +422,6 @@ pub fn build(b: *std.Build) !void {
         if (libuv) |compile| try unittest_include_path.append(b.allocator, compile.getEmittedIncludeTree());
         if (libluv) |compile| try unittest_include_path.append(b.allocator, compile.getEmittedIncludeTree());
     }
-    if (sys_opts.utf8proc) {
-        try appendSystemIncludePath(b, &unittest_include_path, "libutf8proc");
-    } else if (utf8proc) |dep| {
-        try unittest_include_path.append(b.allocator, dep.artifact("utf8proc").getEmittedIncludeTree());
-    }
     if (use_unibilium) {
         if (sys_opts.unibilium) {
             try appendSystemIncludePath(b, &unittest_include_path, "unibilium");
@@ -514,11 +499,6 @@ pub fn build(b: *std.Build) !void {
     } else if (is_darwin) {
         nvim_mod.linkSystemLibrary("iconv", .{});
     }
-    if (sys_opts.utf8proc) {
-        nvim_mod.linkSystemLibrary("utf8proc", .{});
-    } else if (utf8proc) |dep| {
-        nvim_mod.linkLibrary(dep.artifact("utf8proc"));
-    }
     if (use_unibilium) {
         if (sys_opts.unibilium) {
             nvim_mod.linkSystemLibrary("unibilium", .{});
@@ -568,7 +548,6 @@ pub fn build(b: *std.Build) !void {
         if (use_luajit) "" else "-DNVIM_VENDOR_BIT",
         if (is_windows) "-DMSWIN" else "",
         if (is_windows) "-DWIN32_LEAN_AND_MEAN" else "",
-        if (is_windows) "-DUTF8PROC_STATIC" else "",
         if (use_unibilium) "-DHAVE_UNIBILIUM" else "",
         if (is_wasm) "-flto" else "",
         if (is_wasm) "-DMAKE_LIB" else "",
@@ -612,7 +591,6 @@ pub fn build(b: *std.Build) !void {
         if (lua) |l| emcc.addFileArg(l.getEmittedBin());
         if (libuv) |uv| emcc.addFileArg(uv.getEmittedBin());
         if (libluv) |luv| emcc.addFileArg(luv.getEmittedBin());
-        if (utf8proc) |dep| emcc.addFileArg(dep.artifact("utf8proc").getEmittedBin());
         if (unibilium) |dep| emcc.addFileArg(dep.artifact("unibilium").getEmittedBin());
         if (treesitter) |dep| emcc.addFileArg(dep.artifact("tree-sitter").getEmittedBin());
         emcc.addArg("-Wl,--no-whole-archive");

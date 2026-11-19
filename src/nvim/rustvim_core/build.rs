@@ -186,7 +186,6 @@ fn main() {
 
     link_cmake_library(&cache, "LUV_LIBRARY");
     link_cmake_library(&cache, "TREESITTER_LIBRARY");
-    link_cmake_library(&cache, "UTF8PROC_LIBRARY");
 
     if cmake_cache_enabled(&cache, "ENABLE_LIBINTL") {
         link_cmake_library(&cache, "LIBINTL_LIBRARY");

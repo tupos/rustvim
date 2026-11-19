@@ -244,8 +244,8 @@ fn case_folding_table() -> Result<String, Box<dyn Error>> {
 
 /// Generates the simple uppercase and lowercase offsets from UnicodeData.txt.
 ///
-/// Missing mappings have a zero offset. The uppercase table preserves utf8proc's
-/// explicit sharp S mapping, which the Unicode data leaves empty.
+/// Missing mappings have a zero offset. The uppercase table preserves
+/// Neovim's sharp S mapping, which the Unicode data leaves empty.
 fn simple_case_tables() -> Result<String, Box<dyn Error>> {
     let path = "data/18.0.0/UnicodeData.txt";
     println!("cargo::rerun-if-changed={path}");
