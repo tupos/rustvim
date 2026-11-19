@@ -116,6 +116,10 @@ DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
 /// If output_len is non-NULL, it receives the UTF-8 byte count excluding the terminator.
 char *rustvim_latin_to_utf8(const char *input, size_t len, bool latin9, size_t *output_len)
   REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_NONNULL_RET;
+/// Converts counted UTF-8 to a native Latin-1 or Latin-9 allocation.
+/// Returns NULL on failure. Length slots are optional.
+char *rustvim_utf8_to_latin(const char *input, size_t len, bool latin9, bool strict,
+                           size_t *output_len, size_t *unconverted_len) REAL_FATTR_NONNULL_ARG(1);
 
 /// Returns true when punctuation suppresses the space inserted by a line join.
 DLLEXPORT bool utf_eat_space(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;

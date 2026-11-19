@@ -9,6 +9,8 @@ use rustvim_unicode::clusters::cluster_info;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
+use rustvim_unicode::ffi::copy_native_string;
+use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::width::WidthOptions;
 use rustvim_unicode::width::WidthOverride;
 use rustvim_unicode::width::overrides::WidthOverrides;
@@ -86,6 +88,51 @@ pub unsafe extern "C" fn utf_char2cells(value: libc::c_int) -> libc::c_int {
     let codepoint = u32::try_from(value).expect("non-ASCII native value is nonnegative");
     let cells = super::character_cells(codepoint, width_options());
     libc::c_int::try_from(cells).expect("native character widths fit in a C int")
+}
+
+/// Converts counted UTF-8 to a native Latin allocation owned by the C caller.
+/// Strict conversion returns null for unrepresentable values. The native
+/// width policy determines which replacements occupy more than one byte.
+///
+/// # Safety
+///
+/// input must be non-null and readable for len immutable bytes in one
+/// allocation, with len <= isize::MAX. Each non-null length slot must be
+/// aligned, writable for one size_t, and separate from the input bytes.
+/// Call on the editor thread while native width options remain stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_utf8_to_latin(
+    input: *const libc::c_char,
+    len: usize,
+    latin9: bool,
+    strict: bool,
+    output_len: *mut usize,
+    unconverted_len: *mut usize,
+) -> *mut libc::c_char {
+    // SAFETY: The caller provides the immutable counted byte range.
+    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
+    let encoding = if latin9 {
+        LatinEncoding::Latin9
+    } else {
+        LatinEncoding::Latin1
+    };
+    let report_unconverted = !unconverted_len.is_null();
+    let conversion = encoding.encode(input, strict, report_unconverted, |value| {
+        super::character_cells(value, width_options())
+    });
+    let Ok(conversion) = conversion else {
+        return std::ptr::null_mut();
+    };
+    let result = copy_native_string(&conversion.bytes);
+    if let Some(remaining) = conversion.unconverted {
+        // SAFETY: The conversion reports a tail only for a writable slot.
+        unsafe { unconverted_len.write(remaining) };
+    }
+    if !output_len.is_null() {
+        // SAFETY: The caller supplies a writable length slot.
+        unsafe { output_len.write(conversion.bytes.len()) };
+    }
+    result
 }
 
 /// Copies validated native entries into owned Rust storage and installs them.

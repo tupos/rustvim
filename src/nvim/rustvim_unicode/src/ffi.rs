@@ -63,6 +63,18 @@ unsafe extern "C" {
     fn xmemdupz(data: *const c_void, len: usize) -> *mut c_void;
 }
 
+/// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
+/// The caller releases it with xfree().
+pub fn copy_native_string(bytes: &[u8]) -> *mut c_char {
+    let source = if bytes.is_empty() {
+        c"".as_ptr().cast()
+    } else {
+        bytes.as_ptr().cast()
+    };
+    // SAFETY: The source is readable for the entire copy, including empty names.
+    unsafe { xmemdupz(source, bytes.len()).cast() }
+}
+
 /// A native grapheme property or packed state has an unsupported representation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum NativeGraphemeError {
@@ -400,8 +412,7 @@ pub unsafe extern "C" fn rustvim_normalize_encoding_name(name: *const c_char) ->
     // SAFETY: The caller supplies the readable, immutable C string.
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
     let normalized = normalize_native_encoding_name(name);
-    // SAFETY: The normalized name has readable storage for all bytes copied.
-    unsafe { xmemdupz(normalized.as_ptr().cast(), normalized.len()).cast() }
+    copy_native_string(&normalized)
 }
 
 /// Returns the longest UTF-8 prefix of a native encoding name.
@@ -500,8 +511,7 @@ pub unsafe extern "C" fn rustvim_latin_to_utf8(
     } else {
         Cow::Owned(latin::from_latin1(input).into_bytes())
     };
-    // SAFETY: All output bytes are readable. C copies them before the borrow ends.
-    let result = unsafe { xmemdupz(output.as_ptr().cast(), output.len()).cast() };
+    let result = copy_native_string(&output);
     if !output_len.is_null() {
         // SAFETY: The caller supplies a writable length slot.
         unsafe { output_len.write(output.len()) };

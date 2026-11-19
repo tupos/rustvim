@@ -921,10 +921,6 @@ char *string_convert(const vimconv_T *const vcp, char *ptr, size_t *lenp)
 // set to the number of remaining bytes.
 char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, size_t *unconvlenp)
 {
-  uint8_t *retval = NULL;
-  uint8_t *d;
-  int c;
-
   size_t len;
   if (lenp == NULL) {
     len = strlen(ptr);
@@ -940,87 +936,16 @@ char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, si
   case CONV_9_TO_UTF8:
     return rustvim_latin_to_utf8(ptr, len, vcp->vc_type == CONV_9_TO_UTF8, lenp);
 
-  case CONV_TO_LATIN1:          // utf-8 to latin1 conversion
-  case CONV_TO_LATIN9:          // utf-8 to latin9 conversion
-    retval = xmalloc(len + 1);
-    d = retval;
-    for (size_t i = 0; i < len; i++) {
-      int l = utf_ptr2len_len(ptr + i, (int)(len - i));
-      if (l == 0) {
-        *d++ = NUL;
-      } else if (l == 1) {
-        uint8_t l_w = utf8len_tab_zero[(uint8_t)ptr[i]];
+  case CONV_TO_LATIN1:
+  case CONV_TO_LATIN9:
+    return rustvim_utf8_to_latin(ptr, len, vcp->vc_type == CONV_TO_LATIN9, vcp->vc_fail,
+                                lenp, unconvlenp);
 
-        if (l_w == 0) {
-          // Illegal utf-8 byte cannot be converted
-          xfree(retval);
-          return NULL;
-        }
-        if (unconvlenp != NULL && l_w > len - i) {
-          // Incomplete sequence at the end.
-          *unconvlenp = len - i;
-          break;
-        }
-        *d++ = (uint8_t)ptr[i];
-      } else {
-        c = utf_ptr2char(ptr + i);
-        if (vcp->vc_type == CONV_TO_LATIN9) {
-          switch (c) {
-          case 0x20ac:
-            c = 0xa4; break;                     // euro
-          case 0x0160:
-            c = 0xa6; break;                     // S hat
-          case 0x0161:
-            c = 0xa8; break;                     // S -hat
-          case 0x017d:
-            c = 0xb4; break;                     // Z hat
-          case 0x017e:
-            c = 0xb8; break;                     // Z -hat
-          case 0x0152:
-            c = 0xbc; break;                     // OE
-          case 0x0153:
-            c = 0xbd; break;                     // oe
-          case 0x0178:
-            c = 0xbe; break;                     // Y
-          case 0xa4:
-          case 0xa6:
-          case 0xa8:
-          case 0xb4:
-          case 0xb8:
-          case 0xbc:
-          case 0xbd:
-          case 0xbe:
-            c = 0x100; break;                   // not in latin9
-          }
-        }
-        if (!utf_iscomposing_legacy(c)) {  // skip composing chars
-          if (c < 0x100) {
-            *d++ = (uint8_t)c;
-          } else if (vcp->vc_fail) {
-            xfree(retval);
-            return NULL;
-          } else {
-            *d++ = 0xbf;
-            if (utf_char2cells(c) > 1) {
-              *d++ = '?';
-            }
-          }
-        }
-        i += (size_t)l - 1;
-      }
-    }
-    *d = NUL;
-    if (lenp != NULL) {
-      *lenp = (size_t)(d - retval);
-    }
-    break;
-
-  case CONV_ICONV:  // conversion with vcp->vc_fd
-    retval = (uint8_t *)iconv_string(vcp, ptr, len, unconvlenp, lenp);
-    break;
+  case CONV_ICONV:
+    return iconv_string(vcp, ptr, len, unconvlenp, lenp);
   }
 
-  return (char *)retval;
+  return NULL;
 }
 
 static int tv_nr_compare(const void *a1, const void *a2)

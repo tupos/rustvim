@@ -11,7 +11,8 @@ mod encoding_names;
 pub mod ffi;
 pub mod graphemes;
 pub mod indexing;
-mod latin;
+/// Built-in ISO 8859-1 and ISO 8859-15 conversion.
+pub mod latin;
 /// Native display printability with portable and SIMD implementations.
 pub mod printability;
 /// Neovim's punctuation rules for wrapping and joining lines.
