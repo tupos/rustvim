@@ -936,54 +936,9 @@ char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, si
   }
 
   switch (vcp->vc_type) {
-  case CONV_TO_UTF8:            // latin1 to utf-8 conversion
-    retval = xmalloc(len * 2 + 1);
-    d = retval;
-    for (size_t i = 0; i < len; i++) {
-      c = (uint8_t)ptr[i];
-      if (c < 0x80) {
-        *d++ = (uint8_t)c;
-      } else {
-        *d++ = (uint8_t)(0xc0 + (uint8_t)((unsigned)c >> 6));
-        *d++ = (uint8_t)(0x80 + (c & 0x3f));
-      }
-    }
-    *d = NUL;
-    if (lenp != NULL) {
-      *lenp = (size_t)(d - retval);
-    }
-    break;
-
-  case CONV_9_TO_UTF8:          // latin9 to utf-8 conversion
-    retval = xmalloc(len * 3 + 1);
-    d = retval;
-    for (size_t i = 0; i < len; i++) {
-      c = (uint8_t)ptr[i];
-      switch (c) {
-      case 0xa4:
-        c = 0x20ac; break;                 // euro
-      case 0xa6:
-        c = 0x0160; break;                 // S hat
-      case 0xa8:
-        c = 0x0161; break;                 // S -hat
-      case 0xb4:
-        c = 0x017d; break;                 // Z hat
-      case 0xb8:
-        c = 0x017e; break;                 // Z -hat
-      case 0xbc:
-        c = 0x0152; break;                 // OE
-      case 0xbd:
-        c = 0x0153; break;                 // oe
-      case 0xbe:
-        c = 0x0178; break;                 // Y
-      }
-      d += utf_char2bytes(c, (char *)d);
-    }
-    *d = NUL;
-    if (lenp != NULL) {
-      *lenp = (size_t)(d - retval);
-    }
-    break;
+  case CONV_TO_UTF8:
+  case CONV_9_TO_UTF8:
+    return rustvim_latin_to_utf8(ptr, len, vcp->vc_type == CONV_9_TO_UTF8, lenp);
 
   case CONV_TO_LATIN1:          // utf-8 to latin1 conversion
   case CONV_TO_LATIN9:          // utf-8 to latin9 conversion

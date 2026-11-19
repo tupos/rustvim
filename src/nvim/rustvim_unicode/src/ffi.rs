@@ -42,6 +42,7 @@ use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
 use crate::indexing::measure_prefix;
+use crate::latin;
 use crate::punctuation;
 use crate::words::WordClass;
 
@@ -472,6 +473,40 @@ pub extern "C" fn get_encoding_name(_expand: *mut c_void, index: c_int) -> *mut 
         .map_or_else(ptr::null_mut, |name| {
             name.as_ptr().cast::<c_char>().cast_mut()
         })
+}
+
+/// Converts Latin-1 or Latin-9 to a native UTF-8 allocation freed by xfree().
+/// Counted NUL bytes contribute to the result length. A separate NUL terminates
+/// the allocation.
+///
+/// # Safety
+///
+/// input must be non-null and readable for len immutable bytes in one
+/// allocation, with len <= isize::MAX. When output_len is non-null, it must
+/// be aligned and writable for one size_t and must not overlap input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_latin_to_utf8(
+    input: *const c_char,
+    len: usize,
+    latin9: bool,
+    output_len: *mut usize,
+) -> *mut c_char {
+    // SAFETY: The caller supplies the readable byte range in one allocation.
+    let input = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
+    let output = if input.is_ascii() {
+        Cow::Borrowed(input)
+    } else if latin9 {
+        Cow::Owned(latin::from_latin9(input).into_bytes())
+    } else {
+        Cow::Owned(latin::from_latin1(input).into_bytes())
+    };
+    // SAFETY: All output bytes are readable. C copies them before the borrow ends.
+    let result = unsafe { xmemdupz(output.as_ptr().cast(), output.len()).cast() };
+    if !output_len.is_null() {
+        // SAFETY: The caller supplies a writable length slot.
+        unsafe { output_len.write(output.len()) };
+    }
+    result
 }
 
 /// Checks whether punctuation suppresses a join space through the C ABI.
