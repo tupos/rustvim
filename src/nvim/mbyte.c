@@ -131,43 +131,11 @@ const uint8_t utf8len_tab_zero[] = {
   4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 0, 0,  // F?
 };
 
-// Return the size of the BOM for the current buffer:
-// 0 - no BOM
-// 2 - UCS-2 or UTF-16 BOM
-// 4 - UCS-4 BOM
-// 3 - UTF-8 BOM
+/// Returns the byte count of the current buffer's BOM.
 int bomb_size(void)
   FUNC_ATTR_PURE
 {
-  int n = 0;
-
-  if (curbuf->b_p_bomb && !curbuf->b_p_bin) {
-    if (*curbuf->b_p_fenc == NUL
-        || strcmp(curbuf->b_p_fenc, "utf-8") == 0) {
-      n = 3;
-    } else if (strncmp(curbuf->b_p_fenc, "ucs-2", 5) == 0
-               || strncmp(curbuf->b_p_fenc, "utf-16", 6) == 0) {
-      n = 2;
-    } else if (strncmp(curbuf->b_p_fenc, "ucs-4", 5) == 0) {
-      n = 4;
-    }
-  }
-  return n;
-}
-
-// Remove all BOM from "s" by moving remaining text.
-void remove_bom(char *s)
-  FUNC_ATTR_NONNULL_ALL
-{
-  char *p = s;
-
-  while ((p = strchr(p, 0xef)) != NULL) {
-    if ((uint8_t)p[1] == 0xbb && (uint8_t)p[2] == 0xbf) {
-      STRMOVE(p, p + 3);
-    } else {
-      p++;
-    }
-  }
+  return curbuf->b_p_bomb && !curbuf->b_p_bin ? rustvim_bom_size(curbuf->b_p_fenc) : 0;
 }
 
 /// Get class of pointer:

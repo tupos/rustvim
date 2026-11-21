@@ -9,6 +9,7 @@ use std::ffi::c_void;
 use std::ptr;
 use std::slice;
 
+use crate::bom;
 use crate::case::Comparison;
 use crate::case::compare_ignore_case;
 use crate::case::fold;
@@ -444,6 +445,41 @@ fn normalize_native_encoding_name(bytes: &[u8]) -> Cow<'_, [u8]> {
         byte => byte.to_ascii_lowercase(),
     }));
     Cow::Owned(normalized)
+}
+
+/// Returns the native BOM size for a buffer encoding name.
+///
+/// # Safety
+///
+/// encoding must point to a readable, immutable NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_bom_size(encoding: *const c_char) -> c_int {
+    // SAFETY: The caller supplies a readable C string.
+    let bytes = unsafe { CStr::from_ptr(encoding) }.to_bytes();
+    let name = encoding_name_prefix(bytes);
+    let size = if name.len() == bytes.len() {
+        bom::size_for_encoding(name)
+    } else {
+        bom::size_for_wide_prefix(name)
+    };
+    c_int::from(size)
+}
+
+/// Removes UTF-8 byte-order marks in place through the C ABI.
+///
+/// # Safety
+///
+/// input must be non-null and exclusively readable and writable through its
+/// first NUL, within one allocation whose counted length fits in a Rust slice.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remove_bom(input: *mut c_char) {
+    // SAFETY: The caller provides the readable NUL-terminated string.
+    let len = unsafe { CStr::from_ptr(input) }.to_bytes().len();
+    // SAFETY: The string bytes and original terminator are exclusively
+    // writable. Only the length from the immutable borrow remains.
+    let bytes = unsafe { slice::from_raw_parts_mut(input.cast::<u8>(), len + 1) };
+    let kept = bom::remove_utf8(&mut bytes[..len]);
+    bytes[kept] = 0;
 }
 
 /// The longest canonical spelling plus its NUL terminator.
@@ -1377,6 +1413,8 @@ mod tests {
     use super::mb_utflen;
     use super::normalize_native_encoding_name;
     use super::read_cluster_len;
+    use super::remove_bom;
+    use super::rustvim_bom_size;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
     use super::utf_allow_break_before;
@@ -1396,6 +1434,31 @@ mod tests {
     use super::utf_strnicmp;
     use super::utf_valid_string;
     use crate::encoding::encoded_len;
+
+    /// A malformed name may match a wide-encoding prefix.
+    #[test]
+    fn bom_size_uses_exact_utf8_name_and_wide_prefixes() {
+        let cases: &[(&[u8], c_int)] = &[
+            (b"\xff\0", 0),
+            (b"utf-8\xff\0", 0),
+            (b"utf-16\xff\0", 2),
+            (b"ucs-4\xff\0", 4),
+        ];
+        for &(name, expected) in cases {
+            // SAFETY: Each test name includes a readable NUL terminator.
+            assert_eq!(unsafe { rustvim_bom_size(name.as_ptr().cast()) }, expected);
+        }
+    }
+
+    /// Removal terminates the compacted string and preserves storage after NUL.
+    #[test]
+    fn remove_bom_stops_at_the_first_native_nul() {
+        let mut bytes = *b"A\xef\xbb\xbfB\0\xef\xbb\xbf\0";
+        // SAFETY: This array exclusively owns the writable terminated string.
+        unsafe { remove_bom(bytes.as_mut_ptr().cast()) };
+        assert_eq!(&bytes[..3], b"AB\0");
+        assert_eq!(&bytes[6..], b"\xef\xbb\xbf\0");
+    }
 
     /// Invalid byte names retain their bytes and use ASCII spelling rules.
     #[test]
