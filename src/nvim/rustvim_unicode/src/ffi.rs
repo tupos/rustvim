@@ -62,6 +62,13 @@ unsafe extern "C" {
     ///
     /// The source must be non-null and readable for len bytes.
     fn xmemdupz(data: *const c_void, len: usize) -> *mut c_void;
+
+    /// Tests character classification under the native LC_CTYPE.
+    ///
+    /// # Safety
+    ///
+    /// value must be representable as an unsigned char or be EOF.
+    fn isalnum(value: c_int) -> c_int;
 }
 
 /// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
@@ -414,6 +421,42 @@ pub unsafe extern "C" fn rustvim_normalize_encoding_name(name: *const c_char) ->
     let name = unsafe { CStr::from_ptr(name) }.to_bytes();
     let normalized = normalize_native_encoding_name(name);
     copy_native_string(&normalized)
+}
+
+/// Writes the locale's codeset spelling as a NUL-terminated string.
+///
+/// capacity includes the terminating NUL. Invalid UTF-8 or zero capacity
+/// returns false without writing to output.
+///
+/// # Safety
+///
+/// locale must point to a readable, immutable NUL-terminated string.
+/// For nonzero capacity, output must point to capacity writable bytes
+/// that do not overlap locale.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_extract_locale_codeset(
+    locale: *const c_char,
+    output: *mut c_char,
+    capacity: usize,
+) -> bool {
+    let Some(max_len) = capacity.checked_sub(1) else {
+        return false;
+    };
+    // SAFETY: The caller supplies a readable, immutable C string.
+    let Ok(locale) = unsafe { CStr::from_ptr(locale) }.to_str() else {
+        return false;
+    };
+    let codeset = encoding_names::locale_codeset(locale, max_len, |byte| {
+        // SAFETY: A widened u8 is a valid input to isalnum.
+        unsafe { isalnum(c_int::from(byte)) != 0 }
+    });
+    // SAFETY: The parser limits the codeset to max_len bytes, leaving room
+    // for the terminator. The caller supplies disjoint output storage.
+    unsafe {
+        ptr::copy_nonoverlapping(codeset.as_ptr(), output.cast(), codeset.len());
+        output.add(codeset.len()).write(0);
+    }
+    true
 }
 
 /// Returns the longest UTF-8 prefix of a native encoding name.
@@ -1415,6 +1458,7 @@ mod tests {
     use super::read_cluster_len;
     use super::remove_bom;
     use super::rustvim_bom_size;
+    use super::rustvim_extract_locale_codeset;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
     use super::utf_allow_break_before;
@@ -1458,6 +1502,32 @@ mod tests {
         unsafe { remove_bom(bytes.as_mut_ptr().cast()) };
         assert_eq!(&bytes[..3], b"AB\0");
         assert_eq!(&bytes[6..], b"\xef\xbb\xbf\0");
+    }
+
+    /// The locale adapter writes valid input and rejects invalid UTF-8.
+    #[test]
+    fn locale_codeset_requires_utf8_at_the_boundary() {
+        let mut output = [b'x'; 50];
+        // SAFETY: The input is NUL-terminated and output is a disjoint array.
+        assert!(unsafe {
+            rustvim_extract_locale_codeset(
+                c"en_US.UTF-8@modifier".as_ptr(),
+                output.as_mut_ptr().cast(),
+                output.len(),
+            )
+        });
+        assert_eq!(&output[..6], b"utf-8\0");
+
+        let before = output;
+        // SAFETY: The input is NUL-terminated and output is a disjoint array.
+        assert!(!unsafe {
+            rustvim_extract_locale_codeset(
+                c"en_US.UTF-8\xff".as_ptr(),
+                output.as_mut_ptr().cast(),
+                output.len(),
+            )
+        });
+        assert_eq!(output, before);
     }
 
     /// Invalid byte names retain their bytes and use ASCII spelling rules.

@@ -200,6 +200,41 @@ fn normalize_ascii(name: &str) -> Cow<'_, str> {
     }
 }
 
+/// Extracts the ASCII codeset spelling from a UTF-8 locale name.
+/// A bare EUC codeset uses the locale territory, as in `ja_JP.EUC`.
+pub(crate) fn locale_codeset(
+    locale: &str,
+    max_len: usize,
+    is_locale_alnum: impl Fn(u8) -> bool,
+) -> Cow<'_, str> {
+    let (language, codeset) = locale.split_once('.').unwrap_or(("", locale));
+    if let [.., b'_', left, right] = language.as_bytes()
+        && let Some((prefix, suffix)) = codeset.split_at_checked(3)
+        && prefix.eq_ignore_ascii_case("euc")
+        && suffix
+            .bytes()
+            .next()
+            .is_none_or(|byte| byte != b'-' && !is_locale_alnum(byte))
+    {
+        let mut regional = String::from("euc-");
+        regional.extend(
+            [*left, *right]
+                .into_iter()
+                .take_while(u8::is_ascii_alphanumeric)
+                .map(|byte| char::from(byte.to_ascii_lowercase())),
+        );
+        regional.truncate(max_len);
+        return Cow::Owned(regional);
+    }
+
+    let len = codeset
+        .bytes()
+        .take(max_len)
+        .take_while(|&byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        .count();
+    normalize_ascii(&codeset[..len])
+}
+
 /// Rewrites legacy code page, ISO 8859, and Latin spellings.
 fn rewrite_spelling(name: &str) -> Option<String> {
     if let Some(suffix) = name.strip_prefix("microsoft-cp") {
@@ -255,6 +290,7 @@ mod tests {
     use super::EncodingKind;
     use super::NAMES;
     use super::kind;
+    use super::locale_codeset;
     use super::normalize;
     use super::skip_prefix;
 
@@ -278,6 +314,39 @@ mod tests {
         for (name, expected) in cases {
             assert_eq!(normalize(name).as_ref(), expected, "{name:?}");
         }
+    }
+
+    /// Checks locale suffixes, codeset spelling, and regional EUC names.
+    #[test]
+    fn extracts_locale_codesets() {
+        let cases = [
+            ("", ""),
+            ("UTF_8", "utf-8"),
+            ("ANSI_X3.4-1968", "4-1968"),
+            ("en_US.UTF-8@modifier", "utf-8"),
+            ("ja_JP.EUC", "euc-jp"),
+            ("zh_CN.euc@modifier", "euc-cn"),
+            ("ko_KR.EUC-KR", "euc-kr"),
+            ("ja_JP.EUCJP", "eucjp"),
+            ("en_US.UTF-8é", "utf-8"),
+        ];
+        for (locale, expected) in cases {
+            let codeset = locale_codeset(locale, 49, |byte| byte.is_ascii_alphanumeric());
+            assert_eq!(codeset.as_ref(), expected, "{locale:?}");
+        }
+    }
+
+    /// Checks the buffer limit and native classification after EUC.
+    #[test]
+    fn preserves_native_locale_codeset_limits() {
+        let long_name = "A".repeat(60);
+        assert_eq!(
+            locale_codeset(&long_name, 49, |byte| byte.is_ascii_alphanumeric()),
+            "a".repeat(49)
+        );
+        let locale = "ja_JP.EUCé";
+        assert_eq!(locale_codeset(locale, 49, |_| false), "euc-jp");
+        assert_eq!(locale_codeset(locale, 49, |byte| byte == 0xc3), "euc");
     }
 
     /// Checks prefix fallback, exact canonical lookup, and completion indices.

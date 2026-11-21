@@ -115,6 +115,10 @@ DLLEXPORT char *enc_skip(char *name) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 /// Normalizes an encoding name and returns a string owned by the C caller.
 char *rustvim_normalize_encoding_name(const char *name)
   REAL_FATTR_NONNULL_ALL REAL_FATTR_NONNULL_RET;
+
+/// Writes a locale codeset to output. Returns false for invalid UTF-8 or zero capacity.
+bool rustvim_extract_locale_codeset(const char *locale, char *output, size_t capacity)
+  REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 /// Returns a borrowed encoding name for completion, or NULL after the last entry.
 DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
 /// Converts counted Latin-1 or Latin-9 bytes to a NUL-terminated native allocation.
