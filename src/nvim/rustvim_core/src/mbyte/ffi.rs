@@ -11,11 +11,12 @@ use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
 use rustvim_unicode::ffi::copy_native_string;
 use rustvim_unicode::latin::LatinEncoding;
-use rustvim_unicode::width::WidthOptions;
-use rustvim_unicode::width::WidthOverride;
-use rustvim_unicode::width::overrides::WidthOverrides;
-use rustvim_unicode::width::overrides::WidthRange;
 
+use super::width::WidthOptions;
+use super::width::WidthOverride;
+use super::width::WidthOverrides;
+use super::width::WidthOverridesError;
+use super::width::WidthRange;
 use crate::context::registered_context;
 
 #[link(name = "nvim")]
@@ -31,6 +32,9 @@ unsafe extern "C" {
 
     /// Width of an ASCII control's escape under the current display option.
     static mut dy_escape_width: libc::c_int;
+
+    /// Reports the offending start of an overlapping cell width range.
+    fn cellwidths_report_overlap(start: i64);
 
     /// Allocates and assigns a Vimscript list to an exclusive native return slot.
     fn tv_list_alloc_ret(rettv: *mut libc::c_void, len: isize) -> *mut libc::c_void;
@@ -135,19 +139,18 @@ pub unsafe extern "C" fn rustvim_utf8_to_latin(
     result
 }
 
-/// Copies validated native entries into owned Rust storage and installs them.
+/// Sorts native width ranges and installs an owned Rust table.
 ///
 /// The returned opaque pointer owns the previous table until resolve consumes
-/// it. No table lock or borrowed native input survives this call.
+/// it. An overlap reports a Vim error and returns null before installation.
 ///
 /// # Safety
 ///
 /// For nonzero length, ranges must point to that many aligned, immutable
 /// NativeCellWidthRange entries in one allocation, fitting in a Rust slice.
-/// Entries must be sorted, nonoverlapping ranges with 0x80 <= first <= last,
-/// endpoints fitting a nonnegative Vimscript number, and widths of one or two.
-/// Native initialization must be complete, and the caller must resolve the
-/// returned pointer exactly once.
+/// Each entry must have 0x80 <= first <= last and width one or two.
+/// Call on the editor thread after native initialization. The caller must
+/// resolve a non-null returned pointer exactly once.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rustvim_cellwidths_replace(
     ranges: *const NativeCellWidthRange,
@@ -174,8 +177,17 @@ pub unsafe extern "C" fn rustvim_cellwidths_replace(
             WidthRange::new(first..=last, width).expect("native range has already been validated")
         })
         .collect::<Vec<_>>();
-    let replacement = WidthOverrides::try_from(ranges)
-        .expect("native ranges have already been checked for overlap");
+    let replacement = match WidthOverrides::try_from(ranges) {
+        Ok(replacement) => replacement,
+        Err(WidthOverridesError::Overlap { start }) => {
+            let start = i64::try_from(start).expect("native endpoint fits varnumber_T");
+            // SAFETY: The editor thread can report the native error. No width
+            // table lock is held and start came from a validated Vimscript number.
+            unsafe { cellwidths_report_overlap(start) };
+            return std::ptr::null_mut();
+        }
+        Err(error) => unreachable!("validated width ranges: {error}"),
+    };
     let previous = std::mem::replace(&mut *registered_context().lock_cell_widths(), replacement);
     Box::into_raw(Box::new(previous)).cast()
 }

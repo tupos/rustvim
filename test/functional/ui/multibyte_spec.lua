@@ -570,6 +570,22 @@ describe('multibyte rendering', function()
     eq(1, fn.strwidth(fn.nr2char(0x1330)))
   end)
 
+  it('cell width overrides report overlaps after validating list entries', function()
+    local previous = { { 0x1330, 0x1330, 2 } }
+    fn.setcellwidths(previous)
+    local replacement = { { 0x122, 0x123, 2 }, { 0x111, 0x122, 1 } }
+
+    t.matches('E1113: Overlapping ranges for 0x122', t.pcall_err(fn.setcellwidths, replacement))
+    eq(previous, fn.getcellwidths())
+
+    replacement[3] = { 0x132 }
+    t.matches(
+      'E1110: List item 2 does not contain 3 numbers',
+      t.pcall_err(fn.setcellwidths, replacement)
+    )
+    eq(previous, fn.getcellwidths())
+  end)
+
   it('cell width overrides roll back rejected replacements and clearing', function()
     command('set ambiwidth=single listchars=nbsp:¡ fillchars=vert:│')
     local previous = { { 0x754c, 0x754c, 1 } }

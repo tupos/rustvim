@@ -4,13 +4,12 @@ use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::OnceLock;
 
-use rustvim_unicode::width::overrides::WidthOverrides;
-
 use crate::grid::GridContext;
 use crate::grid::GridStoreError;
 use crate::grid::MessageSurface;
 use crate::grid::PopupMenuSurface;
 use crate::grid::WindowSurface;
+use crate::mbyte::width::WidthOverrides;
 use crate::ui::UiContext;
 use crate::ui_compositor::CompositorContext;
 use crate::ui_compositor::CompositorError;
@@ -147,12 +146,11 @@ pub extern "C" fn rustvim_rendering_free_all_mem() {
 
 #[cfg(test)]
 mod tests {
-    use rustvim_unicode::width::WidthOverride;
-    use rustvim_unicode::width::overrides::WidthRange;
-
     use super::*;
     use crate::grid::ComposedPosition;
     use crate::grid::DEFAULT_GRID_ID;
+    use crate::mbyte::width::WidthOverride;
+    use crate::mbyte::width::WidthRange;
 
     /// Rendering lifecycle coordinates grids and retains user width configuration.
     #[test]

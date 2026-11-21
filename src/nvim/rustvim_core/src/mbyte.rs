@@ -2,6 +2,8 @@
 //! Renderer access to shared Unicode decoding and the native display policy.
 
 mod ffi;
+/// Editor display-width policy and user override ranges.
+pub(crate) mod width;
 
 use std::ffi::CStr;
 
@@ -9,9 +11,9 @@ use rustvim_unicode::clusters;
 pub(crate) use rustvim_unicode::clusters::ClusterInfo;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
-use rustvim_unicode::width::WidthOptions;
-use rustvim_unicode::width::character_cells_with_printability;
 
+use self::width::WidthOptions;
+use self::width::character_cells_with_printability;
 use crate::context::registered_context;
 
 /// Measures a decoded value using the Rust width policy and active overrides.

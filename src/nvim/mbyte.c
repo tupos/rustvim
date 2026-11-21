@@ -883,15 +883,9 @@ char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, si
   return NULL;
 }
 
-static int tv_nr_compare(const void *a1, const void *a2)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL
+void cellwidths_report_overlap(varnumber_T start)
 {
-  const listitem_T *const li1 = tv_list_first(*(const list_T **)a1);
-  const listitem_T *const li2 = tv_list_first(*(const list_T **)a2);
-  const varnumber_T n1 = TV_LIST_ITEM_TV(li1)->vval.v_number;
-  const varnumber_T n2 = TV_LIST_ITEM_TV(li2)->vval.v_number;
-
-  return n1 == n2 ? 0 : n1 > n2 ? 1 : -1;
+  semsg(_(e_overlapping_ranges_for_nr), (size_t)start);
 }
 
 /// "setcellwidths()" function
@@ -903,94 +897,68 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
   }
 
   const list_T *const l = argvars[0].vval.v_list;
-  CellWidthRange *table = NULL;
   const size_t table_size = (size_t)tv_list_len(l);
-  if (table_size == 0) {
-    // Clearing the table.
-    goto update;
-  }
+  CellWidthRange *const table = table_size == 0 ? NULL : xmalloc(table_size * sizeof(*table));
 
-  // Note: use list_T instead of listitem_T so that TV_LIST_ITEM_NEXT can be used properly below.
-  const list_T **ptrs = xmalloc(sizeof(const list_T *) * table_size);
-
-  // Check that all entries are a list with three numbers, the range is
-  // valid and the cell width is valid.
+  // Validate entries in list order while copying them to the transfer array.
   int item = 0;
   TV_LIST_ITER_CONST(l, li, {
     const typval_T *const li_tv = TV_LIST_ITEM_TV(li);
 
     if (li_tv->v_type != VAR_LIST || li_tv->vval.v_list == NULL) {
       semsg(_(e_list_item_nr_is_not_list), item);
-      xfree((void *)ptrs);
+      xfree(table);
       return;
     }
 
+    CellWidthRange *const range = &table[item];
     const list_T *const li_l = li_tv->vval.v_list;
-    ptrs[item] = li_l;
     const listitem_T *lili = tv_list_first(li_l);
     int i;
-    varnumber_T n1;
     for (i = 0; lili != NULL; lili = TV_LIST_ITEM_NEXT(li_l, lili), i++) {
       const typval_T *const lili_tv = TV_LIST_ITEM_TV(lili);
       if (lili_tv->v_type != VAR_NUMBER) {
         break;
       }
+      const varnumber_T number = lili_tv->vval.v_number;
       if (i == 0) {
-        n1 = lili_tv->vval.v_number;
-        if (n1 < 0x80) {
+        if (number < 0x80) {
           emsg(_(e_only_values_of_0x80_and_higher_supported));
-          xfree((void *)ptrs);
+          xfree(table);
           return;
         }
-      } else if (i == 1 && lili_tv->vval.v_number < n1) {
-        semsg(_(e_list_item_nr_range_invalid), item);
-        xfree((void *)ptrs);
-        return;
-      } else if (i == 2 && (lili_tv->vval.v_number < 1 || lili_tv->vval.v_number > 2)) {
-        semsg(_(e_list_item_nr_cell_width_invalid), item);
-        xfree((void *)ptrs);
-        return;
+        range->first = number;
+      } else if (i == 1) {
+        if (number < range->first) {
+          semsg(_(e_list_item_nr_range_invalid), item);
+          xfree(table);
+          return;
+        }
+        range->last = number;
+      } else if (i == 2) {
+        if (number < 1 || number > 2) {
+          semsg(_(e_list_item_nr_cell_width_invalid), item);
+          xfree(table);
+          return;
+        }
+        range->width = number;
       }
     }
 
     if (i != 3) {
       semsg(_(e_list_item_nr_does_not_contain_3_numbers), item);
-      xfree((void *)ptrs);
+      xfree(table);
       return;
     }
 
     item++;
   });
 
-  // Sort the list on the first number.
-  qsort((void *)ptrs, table_size, sizeof(const list_T *), tv_nr_compare);
-
-  table = xmalloc(sizeof(CellWidthRange) * table_size);
-
-  // Store the items in the new table.
-  for (item = 0; (size_t)item < table_size; item++) {
-    const list_T *const li_l = ptrs[item];
-    const listitem_T *lili = tv_list_first(li_l);
-    const varnumber_T n1 = TV_LIST_ITEM_TV(lili)->vval.v_number;
-    if (item > 0 && n1 <= table[item - 1].last) {
-      semsg(_(e_overlapping_ranges_for_nr), (size_t)n1);
-      xfree((void *)ptrs);
-      xfree(table);
-      return;
-    }
-    table[item].first = n1;
-    lili = TV_LIST_ITEM_NEXT(li_l, lili);
-    table[item].last = TV_LIST_ITEM_TV(lili)->vval.v_number;
-    lili = TV_LIST_ITEM_NEXT(li_l, lili);
-    table[item].width = TV_LIST_ITEM_TV(lili)->vval.v_number;
-  }
-
-  xfree((void *)ptrs);
-
-update:
-  ;
   CellWidthOverrides *const previous = rustvim_cellwidths_replace(table, table_size);
   xfree(table);
+  if (previous == NULL) {
+    return;
+  }
 
   // Validate and report errors while the replacement is active, then commit or roll back.
   const char *const error = check_chars_options();

@@ -85,8 +85,11 @@ typedef struct CellWidthOverrides CellWidthOverrides;
 /// Returns one value's display width; ASCII and negative values occupy one cell.
 /// Unprintable non-ASCII values use four- or six-cell escapes.
 DLLEXPORT int utf_char2cells(int c) REAL_FATTR_PURE;
-/// Installs validated ranges and returns the previous Rust-owned table.
-/// Pass NULL for an empty replacement; resolve the returned table exactly once.
+/// Reports the first overlapping range found when preparing a replacement.
+DLLEXPORT void cellwidths_report_overlap(varnumber_T start);
+/// Sorts and installs the ranges, returning the previous Rust-owned table.
+/// Reports an overlap and returns NULL on failure. Pass size zero to clear.
+/// Resolve a non-NULL return value exactly once.
 DLLEXPORT CellWidthOverrides *rustvim_cellwidths_replace(const CellWidthRange *ranges, size_t size);
 /// Consumes the previous table, restoring it if rollback is true.
 DLLEXPORT void rustvim_cellwidths_resolve(CellWidthOverrides *previous, bool rollback)
