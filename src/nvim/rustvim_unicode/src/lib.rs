@@ -22,5 +22,5 @@ pub mod punctuation;
 mod tables;
 /// Intrinsic Unicode cell widths and East Asian ambiguity.
 pub mod width;
-/// Neovim word classes for Unicode scalars and buffer keyword membership.
+/// Generated word classes for Unicode scalars.
 pub mod words;

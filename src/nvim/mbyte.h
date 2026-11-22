@@ -159,6 +159,8 @@ DLLEXPORT bool utf_ambiguous_width(const char *p) REAL_FATTR_PURE REAL_FATTR_NON
 /// Negative values are punctuation; non-scalar positive values are ordinary words.
 /// chartab is read only for Latin-1 values other than NUL, tab, space, and NBSP.
 DLLEXPORT int utf_class_tab(int c, const uint64_t *chartab) REAL_FATTR_PURE;
+/// Returns the word class of the first sequence or single byte at p.
+DLLEXPORT int mb_get_class_tab(const char *p, const uint64_t *chartab) REAL_FATTR_PURE;
 
 /// Checks legacy composing categories Mn and Me; invalid codepoints return false.
 /// Retained for legacy regular-expression, spelling, and conversion behavior.

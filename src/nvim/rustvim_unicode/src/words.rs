@@ -40,44 +40,16 @@ mod data {
     include!(concat!(env!("OUT_DIR"), "/word_classes.rs"));
 }
 
-/// Classifies a scalar using Neovim's word-boundary rules.
-///
-/// latin1_keyword states whether the buffer's 'iskeyword' bitmap includes this
-/// character. It is ignored above U+00FF and for NUL, tab, space, and NBSP.
-/// The generated lookup already applies emoji overrides to the historical intervals.
+/// Looks up a scalar in the generated word classes with emoji overrides.
 #[inline]
-pub fn classify(character: char, latin1_keyword: bool) -> WordClass {
-    if character <= '\u{ff}' {
-        if matches!(character, '\0' | '\t' | ' ' | '\u{a0}') {
-            return WordClass::Blank;
-        }
-        return if latin1_keyword {
-            WordClass::Word
-        } else {
-            WordClass::Punctuation
-        };
-    }
-
+pub fn lookup(character: char) -> WordClass {
     data::WORD_CLASSES.get(character)
 }
 
 #[cfg(test)]
 mod tests {
     use super::WordClass::*;
-    use super::classify;
-
-    /// Latin-1 membership follows the buffer except for the four forced blanks.
-    #[test]
-    fn latin1_uses_buffer_keyword_membership() {
-        for character in ['\0', '\t', ' ', '\u{a0}'] {
-            assert_eq!(classify(character, false), Blank, "{character:?}");
-            assert_eq!(classify(character, true), Blank, "{character:?}");
-        }
-        for character in ['A', '-', 'é', '\n', '\u{85}'] {
-            assert_eq!(classify(character, false), Punctuation, "{character:?}");
-            assert_eq!(classify(character, true), Word, "{character:?}");
-        }
-    }
+    use super::lookup;
 
     /// Historical word groups retain their endpoints, gaps, and reserved scalars.
     #[test]
@@ -122,8 +94,7 @@ mod tests {
             (0x10ffff, Word),
         ] {
             let character = char::from_u32(value).unwrap();
-            assert_eq!(classify(character, false), expected, "{character:?}");
-            assert_eq!(classify(character, true), expected, "{character:?}");
+            assert_eq!(lookup(character), expected, "{character:?}");
         }
     }
 
@@ -131,10 +102,10 @@ mod tests {
     #[test]
     fn emoji_override_native_intervals() {
         for character in ['\u{203c}', '❤', '🌾', '\u{1f1e6}'] {
-            assert_eq!(classify(character, false), Emoji, "{character:?}");
+            assert_eq!(lookup(character), Emoji, "{character:?}");
         }
         for character in ['\u{1f3fb}', '\u{1f02c}'] {
-            assert_eq!(classify(character, false), Punctuation, "{character:?}");
+            assert_eq!(lookup(character), Punctuation, "{character:?}");
         }
     }
 }

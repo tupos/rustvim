@@ -11,10 +11,35 @@ use rustvim_unicode::clusters;
 pub(crate) use rustvim_unicode::clusters::ClusterInfo;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
+use rustvim_unicode::words;
+use rustvim_unicode::words::WordClass;
 
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;
 use crate::context::registered_context;
+
+/// Classifies a single byte using the buffer's keyword membership.
+fn word_class_for_byte(byte: u8, is_keyword: impl FnOnce(u8) -> bool) -> WordClass {
+    if matches!(byte, b'\0' | b'\t' | b' ') {
+        WordClass::Blank
+    } else if is_keyword(byte) {
+        WordClass::Word
+    } else {
+        WordClass::Punctuation
+    }
+}
+
+/// Classifies a decoded value, including the fixed blank U+00A0 and legacy values.
+fn word_class_for_codepoint(value: i32, is_keyword: impl FnOnce(u8) -> bool) -> WordClass {
+    match u8::try_from(value) {
+        Ok(0xa0) => WordClass::Blank,
+        Ok(byte) => word_class_for_byte(byte, is_keyword),
+        Err(_) => match u32::try_from(value) {
+            Ok(value) => char::from_u32(value).map_or(WordClass::Word, words::lookup),
+            Err(_) => WordClass::Punctuation,
+        },
+    }
+}
 
 /// Measures a decoded value using the Rust width policy and active overrides.
 ///
@@ -75,6 +100,9 @@ mod tests {
     use rustvim_unicode::ffi::utf_iscomposing_legacy;
     use rustvim_unicode::ffi::utf_last_composing_char;
 
+    use super::WordClass::*;
+    use super::word_class_for_codepoint;
+
     unsafe extern "C" {
         /// Applies the native printability ranges to any signed integer value.
         safe fn utf_printable(value: c_int) -> bool;
@@ -96,6 +124,36 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Latin-1 membership follows the buffer except for the four forced blanks.
+    #[test]
+    fn latin1_uses_buffer_keyword_membership() {
+        for value in [0, 9, 0x20, 0xa0] {
+            assert_eq!(
+                word_class_for_codepoint(value, |_| false),
+                Blank,
+                "{value:#x}"
+            );
+            assert_eq!(
+                word_class_for_codepoint(value, |_| true),
+                Blank,
+                "{value:#x}"
+            );
+        }
+        for character in ['A', '-', 'é', '\n', '\u{85}'] {
+            let value = i32::try_from(u32::from(character)).unwrap();
+            assert_eq!(
+                word_class_for_codepoint(value, |_| false),
+                Punctuation,
+                "{character:?}"
+            );
+            assert_eq!(
+                word_class_for_codepoint(value, |_| true),
+                Word,
+                "{character:?}"
+            );
+        }
     }
 
     /// Every Unicode value has the same printability through the C ABI and scalar Rust policy.

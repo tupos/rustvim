@@ -149,21 +149,6 @@ int mb_get_class(const char *p)
   return mb_get_class_tab(p, curbuf->b_chartab);
 }
 
-int mb_get_class_tab(const char *p, const uint64_t *const chartab)
-  FUNC_ATTR_PURE
-{
-  if (MB_BYTE2LEN((uint8_t)p[0]) == 1) {
-    if (p[0] == NUL || ascii_iswhite(p[0])) {
-      return 0;
-    }
-    if (vim_iswordc_tab((uint8_t)p[0], chartab)) {
-      return 2;
-    }
-    return 1;
-  }
-  return utf_class_tab(utf_ptr2char(p), chartab);
-}
-
 /// Exposes cluster width and screen-character encoding to the native tests.
 schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
 {

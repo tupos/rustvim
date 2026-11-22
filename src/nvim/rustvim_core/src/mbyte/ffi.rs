@@ -10,7 +10,9 @@ use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
 use rustvim_unicode::ffi::copy_native_string;
+use rustvim_unicode::ffi::utf_ptr2char;
 use rustvim_unicode::latin::LatinEncoding;
+use rustvim_unicode::words::WordClass;
 
 use super::width::WidthOptions;
 use super::width::WidthOverride;
@@ -244,6 +246,80 @@ pub unsafe extern "C" fn rustvim_cellwidths_list(rettv: *mut libc::c_void) {
             tv_list_append_list(list, entry);
         }
     }
+}
+
+/// Converts a semantic word group to the number used by C callers.
+fn native_word_class(class: WordClass) -> libc::c_int {
+    match class {
+        WordClass::Blank => 0,
+        WordClass::Punctuation => 1,
+        WordClass::Word => 2,
+        WordClass::Emoji => 3,
+        WordClass::Superscript => 0x2070,
+        WordClass::Subscript => 0x2080,
+        WordClass::Braille => 0x2800,
+        WordClass::Hiragana => 0x3040,
+        WordClass::Katakana => 0x30a0,
+        WordClass::Ideograph => 0x4e00,
+        WordClass::Hangul => 0xac00,
+    }
+}
+
+/// Tests a byte's bit in the native keyword bitmap.
+///
+/// # Safety
+///
+/// chartab must point to four readable, aligned u64 words in one allocation.
+/// The bitmap must remain immutable for the access.
+unsafe fn keyword_contains(chartab: *const u64, byte: u8) -> bool {
+    assert!(
+        !chartab.is_null(),
+        "byte classification requires a keyword bitmap"
+    );
+    // SAFETY: The byte selects one of the caller's four readable words.
+    let word = unsafe { chartab.add(usize::from(byte / 64)).read() };
+    word & (1_u64 << (byte % 64)) != 0
+}
+
+/// Classifies a native codepoint using the supplied keyword bitmap.
+///
+/// # Safety
+///
+/// For Latin-1 values other than NUL, tab, space, and NBSP, chartab must point to
+/// four aligned, readable u64 words in one allocation, immutable for the call.
+/// All other values may use a null bitmap.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_class_tab(codepoint: libc::c_int, chartab: *const u64) -> libc::c_int {
+    native_word_class(super::word_class_for_codepoint(codepoint, |byte| {
+        // SAFETY: Values reaching this closure require a readable bitmap.
+        unsafe { keyword_contains(chartab, byte) }
+    }))
+}
+
+/// Classifies the first sequence or single byte, preserving raw byte membership.
+///
+/// # Safety
+///
+/// input must expose the first byte and, for a multibyte lead, the remainder of
+/// the sequence through its last byte or the first invalid continuation.
+/// If classification uses keyword membership, chartab must point to four
+/// aligned, readable u64 words in one allocation, immutable for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_get_class_tab(
+    input: *const libc::c_char,
+    chartab: *const u64,
+) -> libc::c_int {
+    // SAFETY: The first byte is readable under the caller's contract.
+    let first = unsafe { input.cast::<u8>().read() };
+    if sequence_len(first).is_ok_and(|width| width > 1) {
+        // SAFETY: The caller provides the readable sequence prefix and bitmap
+        // required by the decoded value.
+        return unsafe { utf_class_tab(utf_ptr2char(input), chartab) };
+    }
+    native_word_class(super::word_class_for_byte(first, |byte| {
+        // SAFETY: Bytes reaching this closure require a readable bitmap.
+        unsafe { keyword_contains(chartab, byte) }
+    }))
 }
 
 /// Captures C-owned settings as ordinary Rust values for one cluster scan.
@@ -545,17 +621,104 @@ pub unsafe extern "C" fn mb_string2cells_len(
     libc::c_int::try_from(super::string_cells(input)).unwrap_or(libc::c_int::MAX)
 }
 
-/// Checks representation conversion and the C cluster and width entry points.
+/// Checks native word classes, representation conversion, and display entry points.
 #[cfg(test)]
 mod tests {
     use super::NativeCharInfo;
     use super::NativeStrCharInfo;
+    use super::mb_get_class_tab;
     use super::mb_string2cells;
     use super::mb_string2cells_len;
     use super::ptr2cells;
+    use super::utf_class_tab;
     use super::utf_cluster_info;
     use super::utf_cluster_info_len;
     use super::utf_ptr2cells;
+
+    /// Every Latin-1 bit position reaches the native keyword or punctuation class.
+    #[test]
+    fn word_class_adapter_reads_keyword_bitmap() {
+        for value in 1..=u8::MAX {
+            if matches!(value, 9 | 32 | 160) {
+                continue;
+            }
+            let mut keywords = [0_u64; 4];
+            keywords[usize::from(value / 64)] = 1 << (value % 64);
+            // SAFETY: Both calls borrow the full initialized four-word bitmap.
+            assert_eq!(
+                unsafe { utf_class_tab(i32::from(value), keywords.as_ptr()) },
+                2,
+                "{value:#x}"
+            );
+            keywords.fill(0);
+            // SAFETY: The initialized bitmap remains readable for this call.
+            assert_eq!(
+                unsafe { utf_class_tab(i32::from(value), keywords.as_ptr()) },
+                1,
+                "{value:#x}"
+            );
+        }
+    }
+
+    /// Fixed blanks, Unicode groups, and legacy integers never access an unused bitmap.
+    #[test]
+    fn word_class_adapter_accepts_unused_null_bitmap() {
+        for (value, expected) in [
+            (i32::MIN, 1),
+            (-1, 1),
+            (0, 0),
+            (9, 0),
+            (32, 0),
+            (160, 0),
+            (0x100, 2),
+            (0x1680, 0),
+            (0x203c, 3),
+            (0x2070, 0x2070),
+            (0x2080, 0x2080),
+            (0x2800, 0x2800),
+            (0x3040, 0x3040),
+            (0x30a0, 0x30a0),
+            (0x4e00, 0x4e00),
+            (0xac00, 0xac00),
+            (0xd800, 2),
+            (0xdfff, 2),
+            (0x1f02c, 1),
+            (0x1f600, 3),
+            (0x110000, 2),
+            (i32::MAX, 2),
+        ] {
+            // SAFETY: These values select paths that never read the keyword bitmap.
+            assert_eq!(
+                unsafe { utf_class_tab(value, std::ptr::null()) },
+                expected,
+                "{value:#x}"
+            );
+        }
+    }
+
+    /// Raw NBSP uses the bitmap, while decoded NBSP belongs to the blank class.
+    #[test]
+    fn pointer_word_class_distinguishes_raw_bytes_from_decoded_values() {
+        let mut keywords = [0_u64; 4];
+        for byte in [0xa0, 0xc3] {
+            keywords[byte / 64] |= 1 << (byte % 64);
+        }
+        for (input, expected) in [
+            (b"\xa0".as_slice(), 2),
+            (b"\xc2\xa0", 0),
+            (c"\xc3".to_bytes_with_nul(), 2),
+            (b"\xc3\xa9", 1),
+            ("界".as_bytes(), 0x4e00),
+        ] {
+            // SAFETY: The first sequence or its first invalid continuation is
+            // readable and the bitmap is initialized for the call.
+            assert_eq!(
+                unsafe { mb_get_class_tab(input.as_ptr().cast(), keywords.as_ptr()) },
+                expected,
+                "{input:x?}"
+            );
+        }
+    }
 
     /// Next-character results preserve lengths, NUL, truncation, and native error markers.
     #[test]
