@@ -1,6 +1,7 @@
 // vim: sw=4
 //! Renderer access to shared Unicode decoding and the native display policy.
 
+mod encoding_names;
 mod ffi;
 mod printability;
 mod punctuation;
@@ -16,9 +17,39 @@ pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
 use rustvim_unicode::words;
 use rustvim_unicode::words::WordClass;
 
+use self::encoding_names::EncodingKind;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;
 use crate::context::registered_context;
+
+/// Returns the BOM byte count used for a buffer's file encoding.
+/// An empty name uses the editor's internal UTF-8 encoding.
+fn bom_size_for_encoding(name: &str) -> u8 {
+    let name = if name.is_empty() { "utf-8" } else { name };
+    encoding_names::kind(name)
+        .map_or_else(|| bom_size_for_wide_prefix(name), EncodingKind::bom_size)
+}
+
+/// Applies the native prefix fallback to names such as `utf-16-private`.
+fn bom_size_for_wide_prefix(name: &str) -> u8 {
+    ["ucs-2", "utf-16", "ucs-4"]
+        .into_iter()
+        .find(|&prefix| name.starts_with(prefix))
+        .and_then(encoding_names::kind)
+        .map_or(0, EncodingKind::bom_size)
+}
+
+impl EncodingKind {
+    /// Returns the marker width for this encoding.
+    fn bom_size(self) -> u8 {
+        match self {
+            Self::Utf8 => 3,
+            Self::Ucs2Be | Self::Ucs2Le | Self::Utf16Be | Self::Utf16Le => 2,
+            Self::Ucs4Be | Self::Ucs4Le => 4,
+            Self::SingleByte | Self::DoubleByte | Self::Latin1 | Self::Latin9 | Self::MacRoman => 0,
+        }
+    }
+}
 
 /// Classifies a single byte using the buffer's keyword membership.
 fn word_class_for_byte(byte: u8, is_keyword: impl FnOnce(u8) -> bool) -> WordClass {
@@ -98,6 +129,7 @@ mod tests {
     use rustvim_unicode::ffi::utf_last_composing_char;
 
     use super::WordClass::*;
+    use super::bom_size_for_encoding;
     use super::ffi::utf_printable;
     use super::printability;
     use super::word_class_for_codepoint;
@@ -120,6 +152,31 @@ mod tests {
         /// for one i32.
         /// Native Arabic options and the input bytes must remain stable.
         fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
+    }
+
+    /// Buffer accounting follows the default and the native encoding prefixes.
+    #[test]
+    fn returns_native_bom_byte_counts() {
+        for (name, expected) in [
+            ("", 3),
+            ("utf-8", 3),
+            ("ucs-2", 2),
+            ("ucs-2le", 2),
+            ("utf-16", 2),
+            ("utf-16be", 2),
+            ("utf-16le", 2),
+            ("utf-16-legacy", 2),
+            ("ucs-4", 4),
+            ("ucs-4le", 4),
+            ("latin1", 0),
+            ("iso-8859-15", 0),
+            ("macroman", 0),
+            ("big5", 0),
+            ("iso-8859-2", 0),
+            ("utf-8-legacy", 0),
+        ] {
+            assert_eq!(bom_size_for_encoding(name), expected, "{name:?}");
+        }
     }
 
     /// Latin-1 membership follows the buffer except for the four forced blanks.
