@@ -768,9 +768,6 @@ int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is_utf8, cha
                       bool to_unicode_is_utf8)
   FUNC_ATTR_NONNULL_ARG(1)
 {
-  int from_is_utf8;
-  int to_is_utf8;
-
   // Reset to no conversion.
   if (vcp->vc_type == CONV_ICONV && vcp->vc_fd != (iconv_t)-1) {
     iconv_close(vcp->vc_fd);
@@ -783,45 +780,17 @@ int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is_utf8, cha
     return OK;
   }
 
-  int from_prop = enc_canon_props(from);
-  int to_prop = enc_canon_props(to);
-  if (from_unicode_is_utf8) {
-    from_is_utf8 = from_prop & ENC_UNICODE;
-  } else {
-    from_is_utf8 = from_prop == ENC_UNICODE;
-  }
-  if (to_unicode_is_utf8) {
-    to_is_utf8 = to_prop & ENC_UNICODE;
-  } else {
-    to_is_utf8 = to_prop == ENC_UNICODE;
-  }
-
-  if ((from_prop & ENC_LATIN1) && to_is_utf8) {
-    // Internal latin1 -> utf-8 conversion.
-    vcp->vc_type = CONV_TO_UTF8;
-    vcp->vc_factor = 2;         // up to twice as long
-  } else if ((from_prop & ENC_LATIN9) && to_is_utf8) {
-    // Internal latin9 -> utf-8 conversion.
-    vcp->vc_type = CONV_9_TO_UTF8;
-    vcp->vc_factor = 3;         // up to three as long (euro sign)
-  } else if (from_is_utf8 && (to_prop & ENC_LATIN1)) {
-    // Internal utf-8 -> latin1 conversion.
-    vcp->vc_type = CONV_TO_LATIN1;
-  } else if (from_is_utf8 && (to_prop & ENC_LATIN9)) {
-    // Internal utf-8 -> latin9 conversion.
-    vcp->vc_type = CONV_TO_LATIN9;
-  } else {
-    // Use iconv() for conversion.
-    vcp->vc_fd = (iconv_t)my_iconv_open(to_is_utf8 ? "utf-8" : to,
-                                        from_is_utf8 ? "utf-8" : from);
-    if (vcp->vc_fd != (iconv_t)-1) {
-      vcp->vc_type = CONV_ICONV;
-      vcp->vc_factor = 4;       // could be longer too...
+  const ConversionPlan plan = rustvim_conversion_plan(from, from_unicode_is_utf8, to,
+                                                      to_unicode_is_utf8);
+  if (plan.kind == CONV_ICONV) {
+    vcp->vc_fd = (iconv_t)my_iconv_open(plan.to_is_utf8 ? "utf-8" : to,
+                                        plan.from_is_utf8 ? "utf-8" : from);
+    if (vcp->vc_fd == (iconv_t)-1) {
+      return FAIL;
     }
   }
-  if (vcp->vc_type == CONV_NONE) {
-    return FAIL;
-  }
+  vcp->vc_type = plan.kind;
+  vcp->vc_factor = plan.factor;
 
   return OK;
 }

@@ -16,6 +16,7 @@ use std::ffi::CStr;
 
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
+use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::words;
 use rustvim_unicode::words::WordClass;
 
@@ -43,6 +44,22 @@ fn bom_size_for_wide_prefix(name: &str) -> u8 {
 }
 
 impl EncodingKind {
+    /// Resolves whether this encoding is used as UTF-8 for a conversion.
+    fn uses_utf8(self, wide_as_utf8: bool) -> bool {
+        match self {
+            Self::Utf8 => true,
+            Self::Ucs2Be
+            | Self::Ucs2Le
+            | Self::Utf16Be
+            | Self::Utf16Le
+            | Self::Ucs4Be
+            | Self::Ucs4Le => wide_as_utf8,
+            Self::SingleByte | Self::DoubleByte | Self::Latin1 | Self::Latin9 | Self::MacRoman => {
+                false
+            }
+        }
+    }
+
     /// Returns the marker width for this encoding.
     fn bom_size(self) -> u8 {
         match self {
@@ -51,6 +68,46 @@ impl EncodingKind {
             Self::Ucs4Be | Self::Ucs4Le => 4,
             Self::SingleByte | Self::DoubleByte | Self::Latin1 | Self::Latin9 | Self::MacRoman => 0,
         }
+    }
+}
+
+/// Converter for two different, nonempty canonical encoding names.
+enum Conversion {
+    /// Decode a Latin encoding into UTF-8.
+    ToUtf8(LatinEncoding),
+    /// Encode UTF-8 into a Latin encoding.
+    FromUtf8(LatinEncoding),
+    /// Open an iconv descriptor using the effective source and destination names.
+    Iconv {
+        /// Use UTF-8 as the source name.
+        from_is_utf8: bool,
+        /// Use UTF-8 as the destination name.
+        to_is_utf8: bool,
+    },
+}
+
+/// Selects the converter for the given encoding classes and wide-encoding options.
+fn select_conversion(
+    from: Option<EncodingKind>,
+    from_unicode_is_utf8: bool,
+    to: Option<EncodingKind>,
+    to_unicode_is_utf8: bool,
+) -> Conversion {
+    let from_is_utf8 = from.is_some_and(|kind| kind.uses_utf8(from_unicode_is_utf8));
+    let to_is_utf8 = to.is_some_and(|kind| kind.uses_utf8(to_unicode_is_utf8));
+    match (from, to) {
+        (Some(EncodingKind::Latin1), _) if to_is_utf8 => Conversion::ToUtf8(LatinEncoding::Latin1),
+        (Some(EncodingKind::Latin9), _) if to_is_utf8 => Conversion::ToUtf8(LatinEncoding::Latin9),
+        (_, Some(EncodingKind::Latin1)) if from_is_utf8 => {
+            Conversion::FromUtf8(LatinEncoding::Latin1)
+        }
+        (_, Some(EncodingKind::Latin9)) if from_is_utf8 => {
+            Conversion::FromUtf8(LatinEncoding::Latin9)
+        }
+        _ => Conversion::Iconv {
+            from_is_utf8,
+            to_is_utf8,
+        },
     }
 }
 

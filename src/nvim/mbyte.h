@@ -124,6 +124,19 @@ bool rustvim_extract_locale_codeset(const char *locale, char *output, size_t cap
   REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 /// Returns a borrowed encoding name for completion, or NULL after the last entry.
 DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
+/// Converter and expansion factor for two different, nonempty encoding names.
+typedef struct {
+  int kind;           ///< CONV_* value to install once setup succeeds.
+  int factor;         ///< Maximal expansion factor.
+  bool from_is_utf8;  ///< Pass "utf-8" as the source name when opening iconv.
+  bool to_is_utf8;    ///< Pass "utf-8" as the destination name when opening iconv.
+} ConversionPlan;
+
+/// Selects a built-in converter or iconv for two canonical encoding names.
+ConversionPlan rustvim_conversion_plan(const char *from, bool from_unicode_is_utf8,
+                                       const char *to, bool to_unicode_is_utf8)
+  REAL_FATTR_NONNULL_ALL REAL_FATTR_PURE;
+
 /// Converts counted Latin-1 or Latin-9 bytes to a NUL-terminated native allocation.
 /// If output_len is non-NULL, it receives the UTF-8 byte count excluding the terminator.
 char *rustvim_latin_to_utf8(const char *input, size_t len, bool latin9, size_t *output_len)

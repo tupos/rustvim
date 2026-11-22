@@ -19,6 +19,7 @@ use rustvim_unicode::latin::from_latin9;
 use rustvim_unicode::words::WordClass;
 
 use self::codepoints::utf_ptr2char;
+use super::Conversion;
 use super::case::Comparison;
 use super::case::compare_ignore_case;
 use super::case::fold;
@@ -174,14 +175,19 @@ impl From<EncodingKind> for libc::c_int {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn enc_canon_props(name: *const libc::c_char) -> libc::c_int {
     // SAFETY: The caller supplies the readable, immutable C string.
-    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
+    let name = unsafe { CStr::from_ptr(name) };
+    native_encoding_kind(name).map_or(0, libc::c_int::from)
+}
+
+/// Looks up a native encoding name, preserving the existing prefix fallback.
+fn native_encoding_kind(name: &CStr) -> Option<EncodingKind> {
+    let bytes = name.to_bytes();
     let text = encoding_name_prefix(bytes);
-    let kind = if text.len() == bytes.len() {
+    if text.len() == bytes.len() {
         encoding_names::kind(text)
     } else {
         encoding_names::prefix_kind(text)
-    };
-    kind.map_or(0, libc::c_int::from)
+    }
 }
 
 /// Returns a pointer into the supplied name past a native encoding prefix.
@@ -410,6 +416,77 @@ pub unsafe extern "C" fn utf_strnicmp(
         Comparison::EndOfInput(Ordering::Greater) => 1,
         Comparison::Mismatch { first, second } => first - second,
     }
+}
+
+/// C representation of the selected converter in mbyte.h.
+#[repr(C)]
+pub struct NativeConversionPlan {
+    /// CONV_* value to install once setup succeeds.
+    kind: libc::c_int,
+    /// Maximal expansion factor.
+    factor: libc::c_int,
+    /// Use UTF-8 as the source name when opening iconv.
+    from_is_utf8: bool,
+    /// Use UTF-8 as the destination name when opening iconv.
+    to_is_utf8: bool,
+}
+
+impl From<Conversion> for NativeConversionPlan {
+    /// Encodes the selected converter using the CONV_* values in mbyte_defs.h.
+    fn from(conversion: Conversion) -> Self {
+        const CONV_TO_UTF8: libc::c_int = 1;
+        const CONV_9_TO_UTF8: libc::c_int = 2;
+        const CONV_TO_LATIN1: libc::c_int = 3;
+        const CONV_TO_LATIN9: libc::c_int = 4;
+        const CONV_ICONV: libc::c_int = 5;
+
+        let (kind, factor) = match conversion {
+            Conversion::ToUtf8(LatinEncoding::Latin1) => (CONV_TO_UTF8, 2),
+            Conversion::ToUtf8(LatinEncoding::Latin9) => (CONV_9_TO_UTF8, 3),
+            Conversion::FromUtf8(LatinEncoding::Latin1) => (CONV_TO_LATIN1, 1),
+            Conversion::FromUtf8(LatinEncoding::Latin9) => (CONV_TO_LATIN9, 1),
+            Conversion::Iconv {
+                from_is_utf8,
+                to_is_utf8,
+            } => {
+                return Self {
+                    kind: CONV_ICONV,
+                    factor: 4,
+                    from_is_utf8,
+                    to_is_utf8,
+                };
+            }
+        };
+        Self {
+            kind,
+            factor,
+            from_is_utf8: false,
+            to_is_utf8: false,
+        }
+    }
+}
+
+/// Selects the converter for two distinct, nonempty canonical encoding names.
+///
+/// # Safety
+///
+/// Both names must point to readable, immutable NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_conversion_plan(
+    from: *const libc::c_char,
+    from_unicode_is_utf8: bool,
+    to: *const libc::c_char,
+    to_unicode_is_utf8: bool,
+) -> NativeConversionPlan {
+    // SAFETY: The caller supplies both readable C strings.
+    let (from, to) = unsafe { (CStr::from_ptr(from), CStr::from_ptr(to)) };
+    super::select_conversion(
+        native_encoding_kind(from),
+        from_unicode_is_utf8,
+        native_encoding_kind(to),
+        to_unicode_is_utf8,
+    )
+    .into()
 }
 
 /// Converts Latin-1 or Latin-9 to a native UTF-8 allocation freed by xfree().
@@ -1068,6 +1145,7 @@ mod tests {
     use super::ptr2cells;
     use super::remove_bom;
     use super::rustvim_bom_size;
+    use super::rustvim_conversion_plan;
     use super::rustvim_extract_locale_codeset;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
@@ -1080,6 +1158,44 @@ mod tests {
     use super::utf_fold;
     use super::utf_ptr2cells;
     use super::utf_strnicmp;
+
+    /// Built-in Latin converters retain their native tags and expansion factors.
+    #[test]
+    fn conversion_plan_preserves_latin_expansion_factors() {
+        for (from, to, kind, factor) in [
+            (c"latin1", c"utf-8", 1, 2),
+            (c"iso-8859-15", c"utf-8", 2, 3),
+            (c"utf-8", c"latin1", 3, 1),
+            (c"utf-8", c"iso-8859-15", 4, 1),
+        ] {
+            // SAFETY: Each input is a readable NUL-terminated literal.
+            let plan = unsafe { rustvim_conversion_plan(from.as_ptr(), false, to.as_ptr(), false) };
+            assert_eq!(plan.kind, kind, "{from:?} to {to:?}");
+            assert_eq!(plan.factor, factor, "{from:?} to {to:?}");
+        }
+    }
+
+    /// Wide encoding options independently affect the names passed to iconv.
+    #[test]
+    fn conversion_plan_honors_wide_encoding_options() {
+        for (from_as_utf8, to_as_utf8) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            // SAFETY: Both inputs are readable NUL-terminated literals.
+            let plan = unsafe {
+                rustvim_conversion_plan(
+                    c"utf-16le".as_ptr(),
+                    from_as_utf8,
+                    c"ucs-4".as_ptr(),
+                    to_as_utf8,
+                )
+            };
+            assert_eq!(plan.kind, 5);
+            assert_eq!(plan.factor, 4);
+            assert_eq!(plan.from_is_utf8, from_as_utf8);
+            assert_eq!(plan.to_is_utf8, to_as_utf8);
+        }
+    }
 
     /// The C boundary preserves signed values and values outside the scalar range.
     #[test]
