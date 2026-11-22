@@ -1,5 +1,7 @@
 //! Native adapters for editor multibyte and display policies.
 
+pub(super) mod graphemes;
+
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::CStr;

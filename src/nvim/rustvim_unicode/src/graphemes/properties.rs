@@ -1,10 +1,64 @@
-//! Unicode 18 property lookup for the native-compatible grapheme state machine.
+//! Unicode 18 grapheme boundary and Indic conjunct properties.
 
 #![forbid(unsafe_code)]
 
-use super::state::BoundaryClass;
-use super::state::IndicClass;
-use super::state::Properties;
+/// Unicode boundary classes used by the grapheme rules.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundaryClass {
+    /// No special boundary rule.
+    Other,
+    /// Carriage return.
+    CarriageReturn,
+    /// Line feed.
+    LineFeed,
+    /// A control character that ends a cluster.
+    Control,
+    /// A combining extension, including emoji modifiers.
+    Extend,
+    /// A Hangul leading consonant.
+    HangulL,
+    /// A Hangul vowel.
+    HangulV,
+    /// A Hangul trailing consonant.
+    HangulT,
+    /// A Hangul syllable ending in a vowel.
+    HangulLv,
+    /// A Hangul syllable ending in a trailing consonant.
+    HangulLvt,
+    /// A regional indicator used in flag pairs.
+    RegionalIndicator,
+    /// A spacing combining mark.
+    SpacingMark,
+    /// A character that joins the following non-control character.
+    Prepend,
+    /// A zero-width joiner.
+    Zwj,
+    /// An extended pictographic character.
+    ExtendedPictographic,
+}
+
+/// Unicode roles used when deciding Indic conjunct boundaries.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum IndicClass {
+    /// No Indic conjunct role.
+    #[default]
+    None,
+    /// A linker that can join a following consonant.
+    Linker,
+    /// An Indic consonant.
+    Consonant,
+    /// An extension that preserves a preceding linker.
+    Extend,
+}
+
+/// Grapheme properties of a single decoded character.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Properties {
+    /// Unicode grapheme boundary class.
+    pub boundary: BoundaryClass,
+    /// Unicode Indic conjunct role.
+    pub indic: IndicClass,
+}
 
 /// Typed blocks generated from the vendored Unicode property files.
 mod data {

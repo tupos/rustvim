@@ -6,8 +6,8 @@ use std::ops::RangeInclusive;
 
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
-use rustvim_unicode::graphemes::state::BoundaryClass;
-use rustvim_unicode::graphemes::state::Properties;
+use rustvim_unicode::graphemes::BoundaryClass;
+use rustvim_unicode::graphemes::Properties;
 use rustvim_unicode::width::CellWidth;
 use rustvim_unicode::width::WidthProperties;
 

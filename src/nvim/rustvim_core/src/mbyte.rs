@@ -4,6 +4,7 @@
 mod case;
 mod encoding_names;
 mod ffi;
+mod graphemes;
 mod latin;
 mod printability;
 mod punctuation;
@@ -114,47 +115,29 @@ pub(crate) fn first_cluster(text: &[u8]) -> Option<ClusterInfo> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::c_char;
     use std::ffi::c_int;
 
     use rustvim_unicode::decoding::DecodeError;
-    use rustvim_unicode::ffi::mb_charlen;
-    use rustvim_unicode::ffi::mb_charlen_len;
     use rustvim_unicode::ffi::mb_cptr2char_adv;
-    use rustvim_unicode::ffi::mb_off_next;
-    use rustvim_unicode::ffi::mb_prevptr;
-    use rustvim_unicode::ffi::mb_ptr2char_adv;
-    use rustvim_unicode::ffi::utf_composinglike_pair;
-    use rustvim_unicode::ffi::utf_has_composing_char;
     use rustvim_unicode::ffi::utf_isalnum;
     use rustvim_unicode::ffi::utf_iscomposing_legacy;
-    use rustvim_unicode::ffi::utf_last_composing_char;
 
     use super::WordClass::*;
     use super::bom_size_for_encoding;
+    use super::ffi::graphemes::mb_charlen;
+    use super::ffi::graphemes::mb_charlen_len;
+    use super::ffi::graphemes::mb_off_next;
+    use super::ffi::graphemes::mb_prevptr;
+    use super::ffi::graphemes::mb_ptr2char_adv;
+    use super::ffi::graphemes::utf_composinglike;
+    use super::ffi::graphemes::utf_composinglike_pair;
+    use super::ffi::graphemes::utf_has_composing_char;
+    use super::ffi::graphemes::utf_head_off;
+    use super::ffi::graphemes::utf_iscomposing;
+    use super::ffi::graphemes::utf_last_composing_char;
     use super::ffi::utf_printable;
     use super::printability;
     use super::word_class_for_codepoint;
-
-    unsafe extern "C" {
-        /// Queries the current native grapheme algorithm with its 32-bit state.
-        ///
-        /// # Safety
-        ///
-        /// A non-null state must be aligned, readable, and writable for one i32.
-        /// Native Arabic options must remain stable during the call.
-        fn utf_iscomposing(first: c_int, second: c_int, state: *mut i32) -> bool;
-
-        /// Queries the native byte-pointer algorithm, including its ASCII shortcut.
-        ///
-        /// # Safety
-        ///
-        /// Both pointers must expose one complete sequence or its first invalid
-        /// continuation. A non-null state must be aligned, readable, and writable
-        /// for one i32.
-        /// Native Arabic options and the input bytes must remain stable.
-        fn utf_composinglike(first: *const c_char, second: *const c_char, state: *mut i32) -> bool;
-    }
 
     /// Buffer accounting follows the default and the native encoding prefixes.
     #[test]
@@ -747,23 +730,15 @@ mod tests {
             text.copy_from_slice(input);
             for (limit, &expected) in counts.iter().enumerate() {
                 // SAFETY: The current prefix and any final codepoint tail are readable.
-                let actual = unsafe {
-                    rustvim_unicode::ffi::mb_charlen_len(text.as_ptr().cast(), limit as i32)
-                };
+                let actual = unsafe { mb_charlen_len(text.as_ptr().cast(), limit as i32) };
                 assert_eq!(actual, expected, "{input:x?} limit {limit}");
             }
             if input.contains(&0) {
                 // SAFETY: The NUL before the guard terminates both reads.
                 unsafe {
                     let expected = *counts.last().unwrap();
-                    assert_eq!(
-                        rustvim_unicode::ffi::mb_charlen(text.as_ptr().cast()),
-                        expected
-                    );
-                    assert_eq!(
-                        rustvim_unicode::ffi::mb_charlen_len(text.as_ptr().cast(), i32::MAX),
-                        expected
-                    );
+                    assert_eq!(mb_charlen(text.as_ptr().cast()), expected);
+                    assert_eq!(mb_charlen_len(text.as_ptr().cast(), i32::MAX), expected);
                 }
             }
         }
@@ -827,10 +802,7 @@ mod tests {
                     // SAFETY: Both pointers share this immutable readable prefix, and
                     // the current sequence ends within the provided bytes.
                     let actual = unsafe {
-                        rustvim_unicode::ffi::utf_head_off(
-                            text.as_ptr().cast(),
-                            text.as_ptr().add(index).cast(),
-                        )
+                        utf_head_off(text.as_ptr().cast(), text.as_ptr().add(index).cast())
                     };
                     assert_eq!(actual as usize, expected, "{input:x?} byte {index}");
                     // SAFETY: The argument may be one-past this readable span;
@@ -878,10 +850,7 @@ mod tests {
             }
         }
         // SAFETY: Raw ASCII needs only its first byte and does not inspect base.
-        assert_eq!(
-            unsafe { rustvim_unicode::ffi::utf_head_off(std::ptr::null(), c"a".as_ptr()) },
-            0
-        );
+        assert_eq!(unsafe { utf_head_off(std::ptr::null(), c"a".as_ptr()) }, 0);
         // SAFETY: No borrowed input is used after releasing all three pages.
         assert_eq!(unsafe { libc::munmap(mapping, page_size * 3) }, 0);
     }

@@ -7,10 +7,10 @@ use std::ptr;
 use crate::decoding::DecodeError;
 use crate::decoding::DecodedCodepoint;
 use crate::decoding::decode;
+use crate::graphemes::BoundaryClass;
+use crate::graphemes::Properties;
 use crate::graphemes::grapheme_character;
 use crate::graphemes::is_boundary;
-use crate::graphemes::state::BoundaryClass;
-use crate::graphemes::state::Properties;
 
 /// Editor settings needed to measure one display cluster.
 ///
@@ -194,7 +194,13 @@ impl<'a> ClusterScanner<'a> {
             let display = properties(base.value);
             cells = display.cells;
             first_compose = base.value >= 0x80
-                && !is_boundary(b" ", 1, grapheme_character(base.value), |_| 0xfffd);
+                && !is_boundary(
+                    b" ",
+                    1,
+                    grapheme_character(base.value),
+                    |_| 0xfffd,
+                    grapheme_character,
+                );
             check_emoji = cells == 1 && options.emoji && display.emoji_like;
         }
         Some(Self {
@@ -238,7 +244,14 @@ impl<'a> ClusterScanner<'a> {
         let arabic_pair = self.options.arabic_ligatures
             && self.previous == 0x0644
             && matches!(next.value, 0x0622 | 0x0623 | 0x0625 | 0x0627);
-        if is_boundary(self.prefix, self.utf8_len, character, |_| 0xfffd) && !arabic_pair {
+        if is_boundary(
+            self.prefix,
+            self.utf8_len,
+            character,
+            |_| 0xfffd,
+            grapheme_character,
+        ) && !arabic_pair
+        {
             return false;
         }
 

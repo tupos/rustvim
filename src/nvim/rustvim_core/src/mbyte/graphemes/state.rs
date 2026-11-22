@@ -1,68 +1,14 @@
-//! Stateful grapheme boundaries across successive character pairs.
+//! Context accumulated across Neovim's native grapheme queries.
 
 #![forbid(unsafe_code)]
 
-/// Unicode boundary classes used by the grapheme rules.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BoundaryClass {
-    /// No special boundary rule.
-    Other,
-    /// Carriage return.
-    CarriageReturn,
-    /// Line feed.
-    LineFeed,
-    /// A control character that ends a cluster.
-    Control,
-    /// A combining extension, including emoji modifiers.
-    Extend,
-    /// A Hangul leading consonant.
-    HangulL,
-    /// A Hangul vowel.
-    HangulV,
-    /// A Hangul trailing consonant.
-    HangulT,
-    /// A Hangul syllable ending in a vowel.
-    HangulLv,
-    /// A Hangul syllable ending in a trailing consonant.
-    HangulLvt,
-    /// A regional indicator used in flag pairs.
-    RegionalIndicator,
-    /// A spacing combining mark.
-    SpacingMark,
-    /// A character that joins the following non-control character.
-    Prepend,
-    /// A zero-width joiner.
-    Zwj,
-    /// An extended pictographic character.
-    ExtendedPictographic,
-}
-
-/// Unicode roles used when deciding Indic conjunct boundaries.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum IndicClass {
-    /// No Indic conjunct role.
-    #[default]
-    None,
-    /// A linker that can join a following consonant.
-    Linker,
-    /// An Indic consonant.
-    Consonant,
-    /// An extension that preserves a preceding linker.
-    Extend,
-}
-
-/// Grapheme properties of a single decoded character.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Properties {
-    /// Unicode grapheme boundary class.
-    pub boundary: BoundaryClass,
-    /// Unicode Indic conjunct role.
-    pub indic: IndicClass,
-}
+use rustvim_unicode::graphemes::BoundaryClass;
+use rustvim_unicode::graphemes::IndicClass;
+use rustvim_unicode::graphemes::Properties;
 
 /// Boundary context accumulated by earlier queries, separate from character properties.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum BoundaryContext {
+pub(in crate::mbyte) enum BoundaryContext {
     /// Effective class after accounting for flag parity and pictographic extensions.
     Class(BoundaryClass),
     /// A pictograph and optional extensions followed by a zero-width joiner.
@@ -75,11 +21,11 @@ pub(crate) enum BoundaryContext {
 /// This state retains that context without owning text. Its representation is
 /// independent of the native state encoding handled at the FFI boundary.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct GraphemeState {
+pub(in crate::mbyte) struct GraphemeState {
     /// None starts a new sequence; Some stores accumulated boundary context.
-    pub(crate) previous: Option<BoundaryContext>,
+    pub(in crate::mbyte) previous: Option<BoundaryContext>,
     /// Last Indic role, preserving a linker through subsequent extensions.
-    pub(crate) indic: IndicClass,
+    pub(in crate::mbyte) indic: IndicClass,
 }
 
 impl GraphemeState {
@@ -87,7 +33,7 @@ impl GraphemeState {
     ///
     /// After the first query, stored context replaces first. This also preserves
     /// callers whose lexer advances beyond the previous second character.
-    pub fn combines(&mut self, first: Properties, second: Properties) -> bool {
+    pub(in crate::mbyte) fn combines(&mut self, first: Properties, second: Properties) -> bool {
         use BoundaryClass::*;
         use BoundaryContext::Class;
         use BoundaryContext::EmojiJoiner;
@@ -120,7 +66,10 @@ impl GraphemeState {
     }
 
     /// Checks pair-local rules without flag parity or contextual Indic joining.
-    pub fn combines_without_context(first: Properties, second: Properties) -> bool {
+    pub(in crate::mbyte) fn combines_without_context(
+        first: Properties,
+        second: Properties,
+    ) -> bool {
         Self::boundary_combines(first.boundary, second.boundary)
     }
 
