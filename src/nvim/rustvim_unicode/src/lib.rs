@@ -16,8 +16,6 @@ pub mod indexing;
 pub mod latin;
 /// Native display printability with portable and SIMD implementations.
 pub mod printability;
-/// Neovim's punctuation rules for wrapping and joining lines.
-pub mod punctuation;
 /// Shared lookup structure for generated Unicode property blocks.
 mod tables;
 /// Intrinsic Unicode cell widths and East Asian ambiguity.

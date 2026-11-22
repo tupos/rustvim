@@ -2,6 +2,7 @@
 //! Renderer access to shared Unicode decoding and the native display policy.
 
 mod ffi;
+mod punctuation;
 /// Editor display-width policy and user override ranges.
 pub(crate) mod width;
 

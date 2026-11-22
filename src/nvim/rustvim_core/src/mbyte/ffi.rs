@@ -14,6 +14,7 @@ use rustvim_unicode::ffi::utf_ptr2char;
 use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::words::WordClass;
 
+use super::punctuation;
 use super::width::WidthOptions;
 use super::width::WidthOverride;
 use super::width::WidthOverrides;
@@ -320,6 +321,30 @@ pub unsafe extern "C" fn mb_get_class_tab(
         // SAFETY: Bytes reaching this closure require a readable bitmap.
         unsafe { keyword_contains(chartab, byte) }
     }))
+}
+
+/// Checks whether punctuation suppresses a join space through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_eat_space(value: libc::c_int) -> bool {
+    punctuation::suppresses_join_space(value)
+}
+
+/// Checks whether a value can begin a wrapped line through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_allow_break_before(value: libc::c_int) -> bool {
+    punctuation::allows_break_before(value)
+}
+
+/// Checks whether a value can end a wrapped line through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_allow_break_after(value: libc::c_int) -> bool {
+    punctuation::allows_break_after(value)
+}
+
+/// Checks whether wrapping can split between two values through the C ABI.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_allow_break(first: libc::c_int, second: libc::c_int) -> bool {
+    punctuation::allows_break_between(first, second)
 }
 
 /// Captures C-owned settings as ordinary Rust values for one cluster scan.
@@ -630,10 +655,27 @@ mod tests {
     use super::mb_string2cells;
     use super::mb_string2cells_len;
     use super::ptr2cells;
+    use super::utf_allow_break;
+    use super::utf_allow_break_after;
+    use super::utf_allow_break_before;
     use super::utf_class_tab;
     use super::utf_cluster_info;
     use super::utf_cluster_info_len;
+    use super::utf_eat_space;
     use super::utf_ptr2cells;
+
+    /// Non-scalars impose no punctuation restriction on either side of a break.
+    #[test]
+    fn punctuation_exports_preserve_non_scalar_values() {
+        for value in [i32::MIN, -1, 0xd800, 0x110000, i32::MAX] {
+            assert!(!utf_eat_space(value));
+            assert!(utf_allow_break_before(value));
+            assert!(utf_allow_break_after(value));
+            assert!(utf_allow_break(value, value));
+            assert!(!utf_allow_break(0x300c, value)); // 「 stays with the next value.
+            assert!(!utf_allow_break(value, 0x300d)); // 」 stays with the previous value.
+        }
+    }
 
     /// Every Latin-1 bit position reaches the native keyword or punctuation class.
     #[test]
