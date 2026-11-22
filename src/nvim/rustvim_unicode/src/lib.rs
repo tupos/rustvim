@@ -14,8 +14,6 @@ pub mod graphemes;
 pub mod indexing;
 /// Built-in ISO 8859-1 and ISO 8859-15 conversion.
 pub mod latin;
-/// Native display printability with portable and SIMD implementations.
-pub mod printability;
 /// Shared lookup structure for generated Unicode property blocks.
 mod tables;
 /// Intrinsic Unicode cell widths and East Asian ambiguity.

@@ -2,6 +2,7 @@
 //! Renderer access to shared Unicode decoding and the native display policy.
 
 mod ffi;
+mod printability;
 mod punctuation;
 /// Editor display-width policy and user override ranges.
 pub(crate) mod width;
@@ -44,15 +45,10 @@ fn word_class_for_codepoint(value: i32, is_keyword: impl FnOnce(u8) -> bool) -> 
 
 /// Measures a decoded value using the Rust width policy and active overrides.
 ///
-/// Editor decoders produce values that fit i32, including legacy values beyond
-/// Unicode. The supplied options are copied values, so this function does not
-/// read native option storage.
+/// The supplied options are copied values from the native editor.
 fn character_cells(value: u32, options: WidthOptions) -> usize {
     let width = registered_context().lock_cell_widths().lookup(value);
-    character_cells_with_printability(value, options, width, || {
-        let value = i32::try_from(value).expect("decoded values fit in 31 bits");
-        rustvim_unicode::ffi::utf_printable(value)
-    })
+    character_cells_with_printability(value, options, width, || ffi::is_printable(value))
 }
 
 /// Measures the first cluster, treating every raw ASCII byte as one cell.
@@ -102,12 +98,11 @@ mod tests {
     use rustvim_unicode::ffi::utf_last_composing_char;
 
     use super::WordClass::*;
+    use super::ffi::utf_printable;
+    use super::printability;
     use super::word_class_for_codepoint;
 
     unsafe extern "C" {
-        /// Applies the native printability ranges to any signed integer value.
-        safe fn utf_printable(value: c_int) -> bool;
-
         /// Queries the current native grapheme algorithm with its 32-bit state.
         ///
         /// # Safety
@@ -163,7 +158,7 @@ mod tests {
         for value in 0..=0x10ffff {
             assert_eq!(
                 utf_printable(value),
-                rustvim_unicode::printability::scalar(value as u32),
+                printability::scalar(value as u32),
                 "U+{value:04X}"
             );
         }

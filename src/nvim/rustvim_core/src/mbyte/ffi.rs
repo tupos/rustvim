@@ -14,6 +14,7 @@ use rustvim_unicode::ffi::utf_ptr2char;
 use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::words::WordClass;
 
+use super::printability;
 use super::punctuation;
 use super::width::WidthOptions;
 use super::width::WidthOverride;
@@ -347,6 +348,67 @@ pub extern "C" fn utf_allow_break(first: libc::c_int, second: libc::c_int) -> bo
     punctuation::allows_break_between(first, second)
 }
 
+/// Applies Neovim's printability policy through the existing C ABI.
+///
+/// ASCII is classified by the caller. Negative values and legacy values above
+/// Unicode retain the native result of true. SIMD only handles U+180B..=U+FFFF.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_printable(value: libc::c_int) -> bool {
+    is_printable(value.cast_unsigned())
+}
+
+/// Applies the display rule using the available printability backend.
+pub(super) fn is_printable(value: u32) -> bool {
+    if !(0x180b..=0xffff).contains(&value) {
+        return value != 0x070f;
+    }
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            // SAFETY: Runtime detection verifies AVX2 and its OS-managed register state.
+            return unsafe { printability::x86::avx2(value as u16) };
+        }
+        if std::is_x86_feature_detected!("sse2") {
+            // SAFETY: Runtime detection verifies the SSE2 requirement of this kernel.
+            return unsafe { printability::x86::sse2(value as u16) };
+        }
+        printability::scalar(value)
+    }
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    {
+        // SAFETY: This target's baseline guarantees NEON support.
+        unsafe { printability::aarch64::neon(value as u16) }
+    }
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    )))]
+    {
+        printability::scalar(value)
+    }
+}
+
+/// Checks the first codepoint and an immediate VS16 through the native ambiguity ABI.
+///
+/// # Safety
+///
+/// input must be non-null. A non-NUL first byte requires a readable second byte.
+/// The first sequence must be readable through completion or its first invalid
+/// continuation. A following VS16 prefix must be readable through its first
+/// mismatch or NUL when the base does not already establish ambiguity.
+/// Inspected bytes must remain immutable within one allocation during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_ambiguous_width(input: *const libc::c_char) -> bool {
+    let bytes = (0..).map(|offset| {
+        // SAFETY: The classifier consumes only its required prefix, including
+        // the two-byte initial check, and stops at NUL or the first suffix mismatch.
+        // The caller guarantees each requested byte in the same allocation.
+        unsafe { *input.cast::<u8>().add(offset) }
+    });
+    super::width::has_ambiguous_width_iter(bytes)
+}
+
 /// Captures C-owned settings as ordinary Rust values for one cluster scan.
 pub(super) fn display_options(glyph_capacity: usize) -> DisplayOptions {
     // SAFETY: Rendering reads native option storage synchronously on Neovim's
@@ -654,15 +716,194 @@ mod tests {
     use super::mb_get_class_tab;
     use super::mb_string2cells;
     use super::mb_string2cells_len;
+    use super::printability;
     use super::ptr2cells;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
     use super::utf_allow_break_before;
+    use super::utf_ambiguous_width;
     use super::utf_class_tab;
     use super::utf_cluster_info;
     use super::utf_cluster_info_len;
     use super::utf_eat_space;
     use super::utf_ptr2cells;
+
+    /// Compares every BMP bit pattern, excluding U+070F handled by the entrypoint.
+    #[cfg(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_feature = "neon")
+    ))]
+    fn check_printability_kernel(check: impl Fn(u16) -> bool) {
+        for value in 0..=u16::MAX {
+            let expected = value == 0x070f || printability::scalar(u32::from(value));
+            assert_eq!(check(value), expected, "U+{value:04X}");
+        }
+    }
+
+    /// NEON preserves all eight native intervals, including signed 16-bit boundaries.
+    #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+    #[test]
+    fn neon_printability_matches_scalar() {
+        check_printability_kernel(|value| {
+            // SAFETY: This target's baseline guarantees NEON support.
+            unsafe { printability::aarch64::neon(value) }
+        });
+    }
+
+    /// SSE2 preserves all native intervals on CPUs that support its instructions.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn sse2_printability_matches_scalar() {
+        if std::is_x86_feature_detected!("sse2") {
+            check_printability_kernel(|value| {
+                // SAFETY: Runtime detection verified SSE2 before entering this loop.
+                unsafe { printability::x86::sse2(value) }
+            });
+        }
+    }
+
+    /// AVX2's combined comparison preserves both halves of the native interval mask.
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    #[test]
+    fn avx2_printability_matches_scalar() {
+        if std::is_x86_feature_detected!("avx2") {
+            check_printability_kernel(|value| {
+                // SAFETY: Runtime detection verified AVX2 and its OS-managed register state.
+                unsafe { printability::x86::avx2(value) }
+            });
+        }
+    }
+
+    /// The exported predicate retains its result for legacy signed inputs.
+    #[test]
+    fn printability_export_preserves_signed_values() {
+        for value in [i32::MIN, -1, 0, 0x070f, 0xd800, 0x110000, i32::MAX] {
+            assert_eq!(
+                super::utf_printable(value),
+                printability::scalar(value as u32),
+                "{value:#x}"
+            );
+        }
+    }
+
+    /// Measures a complete scalar entrypoint, retaining indirect-call overhead.
+    fn measure_printability(check: fn(i32) -> bool, input: &[i32]) -> f64 {
+        let check = std::hint::black_box(check);
+        let mut best = f64::INFINITY;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let mut printable = 0;
+            for _ in 0..100_000 {
+                for &value in input {
+                    printable += usize::from(check(std::hint::black_box(value)));
+                }
+            }
+            std::hint::black_box(printable);
+            let calls = 100_000 * input.len();
+            best = best.min(start.elapsed().as_nanos() as f64 / calls as f64);
+        }
+        best
+    }
+
+    /// Compares complete entrypoints on representative inputs when run manually in release mode.
+    #[test]
+    #[ignore = "manual release-mode benchmark; run with --ignored --nocapture"]
+    fn benchmark_printability_backends() {
+        for (name, input) in [
+            (
+                "mixed text",
+                [
+                    0x41, 0x3bb, 0x416, 0x4e2d, 0x6587, 0x1f9d1, 0x1f600, 0x10ffff,
+                ],
+            ),
+            (
+                "ordinary BMP",
+                [
+                    0x180a, 0x2000, 0x202f, 0x2070, 0x3000, 0x4e2d, 0x6587, 0xe000,
+                ],
+            ),
+            (
+                "excluded",
+                [
+                    0x70f, 0x180b, 0x200d, 0x202a, 0x2060, 0xd800, 0xfeff, 0xffff,
+                ],
+            ),
+            (
+                "boundaries",
+                [
+                    0x200a, 0x200b, 0x200f, 0x2010, 0xd7ff, 0xd800, 0xdfff, 0xe000,
+                ],
+            ),
+        ] {
+            println!(
+                "{name}: scalar {:.2} ns/call, dispatch {:.2} ns/call",
+                measure_printability(|value| printability::scalar(value as u32), &input),
+                measure_printability(|value| super::utf_printable(value), &input),
+            );
+            #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+            {
+                if std::is_x86_feature_detected!("sse2") {
+                    println!(
+                        "{name}: SSE2 {:.2} ns/call",
+                        measure_printability(
+                            |value| {
+                                let value = value as u32;
+                                if !(0x180b..=0xffff).contains(&value) {
+                                    return value != 0x070f;
+                                }
+                                // SAFETY: Runtime detection verified SSE2 for every call in this measurement.
+                                unsafe { printability::x86::sse2(value as u16) }
+                            },
+                            &input
+                        ),
+                    );
+                }
+                if std::is_x86_feature_detected!("avx2") {
+                    println!(
+                        "{name}: AVX2 {:.2} ns/call",
+                        measure_printability(
+                            |value| {
+                                let value = value as u32;
+                                if !(0x180b..=0xffff).contains(&value) {
+                                    return value != 0x070f;
+                                }
+                                // SAFETY: Runtime detection verified AVX2 and its OS-managed register state.
+                                unsafe { printability::x86::avx2(value as u16) }
+                            },
+                            &input
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Raw pointers need only the prefix establishing ambiguity or ending lookahead.
+    #[test]
+    fn ambiguity_adapter_preserves_required_prefixes() {
+        for (input, expected) in [
+            (b"\0".as_slice(), false),
+            (b"A\0", false),
+            (b"AB", false),
+            ("α".as_bytes(), true),
+            ("©".as_bytes(), true),
+            ("🌾".as_bytes(), true),
+            ("界\0".as_bytes(), false),
+            (b"\xff\xef\xb8\x8f", true),
+            (b"A\xef\xb8X", false),
+            (b"\xed\xa0\x80\0", false),
+            (b"\xf8\x80\x80\x8e\xb1", true),
+        ] {
+            // SAFETY: Each immutable array contains the exact prefix needed for
+            // the early property result, NUL, or failed selector comparison.
+            assert_eq!(
+                unsafe { utf_ambiguous_width(input.as_ptr().cast()) },
+                expected,
+                "{input:x?}",
+            );
+        }
+    }
 
     /// Non-scalars impose no punctuation restriction on either side of a break.
     #[test]
