@@ -2,6 +2,7 @@
 //! Renderer access to shared Unicode decoding and the native display policy.
 
 mod case;
+mod clusters;
 mod encoding_names;
 mod ffi;
 mod graphemes;
@@ -13,13 +14,12 @@ pub(crate) mod width;
 
 use std::ffi::CStr;
 
-use rustvim_unicode::clusters;
-pub(crate) use rustvim_unicode::clusters::ClusterInfo;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
 use rustvim_unicode::words;
 use rustvim_unicode::words::WordClass;
 
+pub(crate) use self::clusters::ClusterInfo;
 use self::encoding_names::EncodingKind;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;

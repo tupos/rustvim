@@ -9,10 +9,6 @@ use std::ffi::CStr;
 use rustvim_unicode::bom;
 use rustvim_unicode::case::lowercase;
 use rustvim_unicode::case::uppercase;
-use rustvim_unicode::clusters::ClusterScanner;
-use rustvim_unicode::clusters::CodepointProperties;
-use rustvim_unicode::clusters::DisplayOptions;
-use rustvim_unicode::clusters::cluster_info;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
@@ -26,6 +22,11 @@ use super::case::Comparison;
 use super::case::compare_ignore_case;
 use super::case::fold;
 use super::case::map_case;
+use super::clusters::ClusterScanner;
+use super::clusters::CodepointProperties;
+use super::clusters::DisplayOptions;
+use super::clusters::cluster_info;
+use super::clusters::string_cells_until_nul;
 use super::encoding_names;
 use super::encoding_names::EncodingKind;
 use super::latin;
@@ -1021,7 +1022,7 @@ pub unsafe extern "C" fn utf_ptr2cells(text: *const libc::c_char) -> libc::c_int
 pub unsafe extern "C" fn mb_string2cells(text: *const libc::c_char) -> libc::c_int {
     // SAFETY: The caller retains an immutable, readable NUL-terminated string.
     let input = unsafe { CStr::from_ptr(text) }.to_bytes();
-    let cells = rustvim_unicode::clusters::string_cells_until_nul(
+    let cells = string_cells_until_nul(
         input,
         display_options(crate::grid::MAX_SCHAR_SIZE - 1),
         codepoint_properties,

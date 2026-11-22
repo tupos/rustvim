@@ -4,13 +4,13 @@
 
 use std::ptr;
 
-use crate::decoding::DecodeError;
-use crate::decoding::DecodedCodepoint;
-use crate::decoding::decode;
-use crate::graphemes::BoundaryClass;
-use crate::graphemes::Properties;
-use crate::graphemes::grapheme_character;
-use crate::graphemes::is_boundary;
+use rustvim_unicode::decoding::DecodeError;
+use rustvim_unicode::decoding::DecodedCodepoint;
+use rustvim_unicode::decoding::decode;
+use rustvim_unicode::graphemes::BoundaryClass;
+use rustvim_unicode::graphemes::Properties;
+use rustvim_unicode::graphemes::grapheme_character;
+use rustvim_unicode::graphemes::is_boundary;
 
 /// Editor settings needed to measure one display cluster.
 ///
@@ -31,8 +31,8 @@ pub struct DisplayOptions {
 /// Width and character facts supplied by the editor's current display policy.
 ///
 /// The provider must use the same Unicode version as the grapheme scanner.
-/// These facts let the editor retain its width overrides and printable settings
-/// while the Unicode crate owns decoding, cluster boundaries, and width promotion.
+/// The editor supplies widths that account for its overrides and printable
+/// settings. Boundary classes come from the shared Unicode tables.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CodepointProperties {
     /// Positive display width of this value, including any escape representation.
@@ -288,6 +288,9 @@ impl<'a> ClusterScanner<'a> {
 /// Checks native display fixtures independently of editor globals and FFI.
 #[cfg(test)]
 mod tests {
+    use rustvim_unicode::decoding::DecodeError;
+    use rustvim_unicode::decoding::DecodedCodepoint;
+
     use super::ClusterScanner;
     use super::CodepointProperties;
     use super::DisplayOptions;
@@ -295,8 +298,6 @@ mod tests {
     use super::first_cluster;
     use super::string_cells;
     use super::string_cells_until_nul;
-    use crate::decoding::DecodeError;
-    use crate::decoding::DecodedCodepoint;
 
     /// Native screen glyph storage includes one final NUL byte.
     const GLYPH_STORAGE_SIZE: usize = 32;
