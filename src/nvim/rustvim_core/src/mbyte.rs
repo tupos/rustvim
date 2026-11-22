@@ -3,6 +3,7 @@
 
 mod encoding_names;
 mod ffi;
+mod latin;
 mod printability;
 mod punctuation;
 /// Editor display-width policy and user override ranges.

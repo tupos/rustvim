@@ -1,11 +1,9 @@
 //! C boundary adapters for Neovim-compatible codepoint and indexing operations.
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
-use std::ffi::c_void;
 use std::ptr;
 use std::slice;
 
@@ -40,7 +38,6 @@ use crate::indexing::IndexEncoding;
 use crate::indexing::byte_offset;
 use crate::indexing::codepoint_bounds;
 use crate::indexing::measure_prefix;
-use crate::latin;
 
 // Native option storage remains owned by the C option subsystem.
 unsafe extern "C" {
@@ -48,27 +45,6 @@ unsafe extern "C" {
     static mut p_arshape: c_int;
     /// Nonzero when the terminal handles bidirectional text.
     static mut p_tbidi: c_int;
-}
-
-unsafe extern "C" {
-    /// Copies bytes into a NUL-terminated native allocation freed by xfree().
-    ///
-    /// # Safety
-    ///
-    /// The source must be non-null and readable for len bytes.
-    fn xmemdupz(data: *const c_void, len: usize) -> *mut c_void;
-}
-
-/// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
-/// The caller releases it with xfree().
-pub fn copy_native_string(bytes: &[u8]) -> *mut c_char {
-    let source = if bytes.is_empty() {
-        c"".as_ptr().cast()
-    } else {
-        bytes.as_ptr().cast()
-    };
-    // SAFETY: The source is readable for the entire copy, including empty names.
-    unsafe { xmemdupz(source, bytes.len()).cast() }
 }
 
 /// A native grapheme property or packed state has an unsupported representation.
@@ -330,39 +306,6 @@ pub unsafe extern "C" fn utf_strnicmp(
         Comparison::EndOfInput(Ordering::Greater) => 1,
         Comparison::Mismatch { first, second } => first - second,
     }
-}
-
-/// Converts Latin-1 or Latin-9 to a native UTF-8 allocation freed by xfree().
-/// Counted NUL bytes contribute to the result length. A separate NUL terminates
-/// the allocation.
-///
-/// # Safety
-///
-/// input must be non-null and readable for len immutable bytes in one
-/// allocation, with len <= isize::MAX. When output_len is non-null, it must
-/// be aligned and writable for one size_t and must not overlap input.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_latin_to_utf8(
-    input: *const c_char,
-    len: usize,
-    latin9: bool,
-    output_len: *mut usize,
-) -> *mut c_char {
-    // SAFETY: The caller supplies the readable byte range in one allocation.
-    let input = unsafe { slice::from_raw_parts(input.cast::<u8>(), len) };
-    let output = if input.is_ascii() {
-        Cow::Borrowed(input)
-    } else if latin9 {
-        Cow::Owned(latin::from_latin9(input).into_bytes())
-    } else {
-        Cow::Owned(latin::from_latin1(input).into_bytes())
-    };
-    let result = copy_native_string(&output);
-    if !output_len.is_null() {
-        // SAFETY: The caller supplies a writable length slot.
-        unsafe { output_len.write(output.len()) };
-    }
-    result
 }
 
 /// Byte distances returned by Neovim's C codepoint-boundary ABI.

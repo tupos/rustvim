@@ -11,13 +11,15 @@ use rustvim_unicode::clusters::cluster_info;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
-use rustvim_unicode::ffi::copy_native_string;
 use rustvim_unicode::ffi::utf_ptr2char;
 use rustvim_unicode::latin::LatinEncoding;
+use rustvim_unicode::latin::from_latin1;
+use rustvim_unicode::latin::from_latin9;
 use rustvim_unicode::words::WordClass;
 
 use super::encoding_names;
 use super::encoding_names::EncodingKind;
+use super::latin;
 use super::printability;
 use super::punctuation;
 use super::width::WidthOptions;
@@ -41,6 +43,13 @@ unsafe extern "C" {
     /// Width of an ASCII control's escape under the current display option.
     static mut dy_escape_width: libc::c_int;
 
+    /// Copies bytes into a NUL-terminated native allocation freed by xfree().
+    ///
+    /// # Safety
+    ///
+    /// The source must be non-null and readable for len bytes.
+    fn xmemdupz(data: *const libc::c_void, len: usize) -> *mut libc::c_void;
+
     /// Reports the offending start of an overlapping cell width range.
     fn cellwidths_report_overlap(start: i64);
 
@@ -52,6 +61,18 @@ unsafe extern "C" {
     fn tv_list_append_number(list: *mut libc::c_void, value: i64);
     /// Appends a native list and increments its reference count.
     fn tv_list_append_list(list: *mut libc::c_void, entry: *mut libc::c_void);
+}
+
+/// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
+/// The caller releases it with xfree().
+fn copy_native_string(bytes: &[u8]) -> *mut libc::c_char {
+    let source = if bytes.is_empty() {
+        c"".as_ptr().cast()
+    } else {
+        bytes.as_ptr().cast()
+    };
+    // SAFETY: The source is readable for the entire copy, including empty names.
+    unsafe { xmemdupz(source, bytes.len()).cast() }
 }
 
 /// C ABI of one temporary CellWidthRange from mbyte.h.
@@ -328,6 +349,39 @@ pub extern "C" fn get_encoding_name(
         })
 }
 
+/// Converts Latin-1 or Latin-9 to a native UTF-8 allocation freed by xfree().
+/// Counted NUL bytes contribute to the result length. A separate NUL terminates
+/// the allocation.
+///
+/// # Safety
+///
+/// input must be non-null and readable for len immutable bytes in one
+/// allocation, with len <= isize::MAX. When output_len is non-null, it must
+/// be aligned and writable for one size_t and must not overlap input.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_latin_to_utf8(
+    input: *const libc::c_char,
+    len: usize,
+    latin9: bool,
+    output_len: *mut usize,
+) -> *mut libc::c_char {
+    // SAFETY: The caller supplies the readable byte range in one allocation.
+    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
+    let output = if input.is_ascii() {
+        Cow::Borrowed(input)
+    } else if latin9 {
+        Cow::Owned(from_latin9(input).into_bytes())
+    } else {
+        Cow::Owned(from_latin1(input).into_bytes())
+    };
+    let result = copy_native_string(&output);
+    if !output_len.is_null() {
+        // SAFETY: The caller supplies a writable length slot.
+        unsafe { output_len.write(output.len()) };
+    }
+    result
+}
+
 /// Converts counted UTF-8 to a native Latin allocation owned by the C caller.
 /// Strict conversion returns null for unrepresentable values. The native
 /// width policy determines which replacements occupy more than one byte.
@@ -355,7 +409,7 @@ pub unsafe extern "C" fn rustvim_utf8_to_latin(
         LatinEncoding::Latin1
     };
     let report_unconverted = !unconverted_len.is_null();
-    let conversion = encoding.encode(input, strict, report_unconverted, |value| {
+    let conversion = latin::encode(encoding, input, strict, report_unconverted, |value| {
         super::character_cells(value, width_options())
     });
     let Ok(conversion) = conversion else {
