@@ -118,12 +118,12 @@ mod tests {
     use std::ffi::c_int;
 
     use rustvim_unicode::decoding::DecodeError;
-    use rustvim_unicode::ffi::mb_cptr2char_adv;
-    use rustvim_unicode::ffi::utf_isalnum;
-    use rustvim_unicode::ffi::utf_iscomposing_legacy;
 
     use super::WordClass::*;
     use super::bom_size_for_encoding;
+    use super::ffi::codepoints::mb_cptr2char_adv;
+    use super::ffi::codepoints::utf_isalnum;
+    use super::ffi::codepoints::utf_iscomposing_legacy;
     use super::ffi::graphemes::mb_charlen;
     use super::ffi::graphemes::mb_charlen_len;
     use super::ffi::graphemes::mb_off_next;

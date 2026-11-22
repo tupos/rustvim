@@ -8,7 +8,6 @@ pub mod case;
 pub mod classification;
 pub mod decoding;
 pub mod encoding;
-pub mod ffi;
 pub mod graphemes;
 pub mod indexing;
 /// Built-in ISO 8859-1 and ISO 8859-15 conversion.

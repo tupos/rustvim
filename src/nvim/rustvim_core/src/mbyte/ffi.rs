@@ -1,5 +1,6 @@
 //! Native adapters for editor multibyte and display policies.
 
+pub(super) mod codepoints;
 pub(super) mod graphemes;
 
 use std::borrow::Cow;
@@ -12,12 +13,12 @@ use rustvim_unicode::case::uppercase;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
-use rustvim_unicode::ffi::utf_ptr2char;
 use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::latin::from_latin1;
 use rustvim_unicode::latin::from_latin9;
 use rustvim_unicode::words::WordClass;
 
+use self::codepoints::utf_ptr2char;
 use super::case::Comparison;
 use super::case::compare_ignore_case;
 use super::case::fold;

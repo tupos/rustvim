@@ -6,17 +6,19 @@ use std::ffi::c_int;
 use std::ptr;
 use std::slice;
 
-use crate::decoding::DecodeError;
-use crate::decoding::DecodedCodepoint;
-use crate::decoding::decode;
-use crate::decoding::sequence_len;
-use crate::decoding::validate;
-use crate::encoding::EncodedCodepoint;
-use crate::encoding::encoded_len;
-use crate::indexing::IndexEncoding;
-use crate::indexing::byte_offset;
-use crate::indexing::codepoint_bounds;
-use crate::indexing::measure_prefix;
+use rustvim_unicode::classification::is_alphanumeric;
+use rustvim_unicode::classification::is_legacy_composing;
+use rustvim_unicode::decoding::DecodeError;
+use rustvim_unicode::decoding::DecodedCodepoint;
+use rustvim_unicode::decoding::decode;
+use rustvim_unicode::decoding::sequence_len;
+use rustvim_unicode::decoding::validate;
+use rustvim_unicode::encoding::EncodedCodepoint;
+use rustvim_unicode::encoding::encoded_len;
+use rustvim_unicode::indexing::IndexEncoding;
+use rustvim_unicode::indexing::byte_offset;
+use rustvim_unicode::indexing::codepoint_bounds;
+use rustvim_unicode::indexing::measure_prefix;
 
 /// Byte distances returned by Neovim's C codepoint-boundary ABI.
 ///
@@ -38,7 +40,7 @@ pub extern "C" fn utf_iscomposing_legacy(codepoint: c_int) -> bool {
     u32::try_from(codepoint)
         .ok()
         .and_then(char::from_u32)
-        .is_some_and(crate::classification::is_legacy_composing)
+        .is_some_and(is_legacy_composing)
 }
 
 /// Checks Unicode letter, mark, and number categories through the C ABI.
@@ -49,7 +51,7 @@ pub extern "C" fn utf_isalnum(codepoint: c_int) -> bool {
     u32::try_from(codepoint)
         .ok()
         .and_then(char::from_u32)
-        .is_some_and(crate::classification::is_alphanumeric)
+        .is_some_and(is_alphanumeric)
 }
 
 /// Returns the encoded length through Neovim's existing C ABI.
@@ -81,7 +83,7 @@ pub unsafe extern "C" fn utf_char2bytes(codepoint: c_int, buffer: *mut c_char) -
 /// The first byte and each byte inspected before an invalid continuation or
 /// `limit` must be readable in one allocation. `limit` must be in 1..=6.
 /// The prefix must remain valid and immutable for the returned lifetime.
-pub unsafe fn read_prefix<'a>(input: *const u8, limit: usize) -> &'a [u8] {
+pub(super) unsafe fn read_prefix<'a>(input: *const u8, limit: usize) -> &'a [u8] {
     let mut len = 1;
     for index in 1..limit {
         // SAFETY: The caller guarantees this byte, and the previous iteration
@@ -240,7 +242,7 @@ pub unsafe extern "C" fn utf_ptr2_char_info(input: *const u8, len: usize) -> i32
 /// inside a valid sequence, its remaining bytes through the first invalid
 /// continuation must also be readable in the same allocation. The bytes must
 /// remain immutable and valid for the returned lifetime.
-pub unsafe fn read_indexing_input<'a>(input: *const u8, len: usize) -> &'a [u8] {
+pub(super) unsafe fn read_indexing_input<'a>(input: *const u8, len: usize) -> &'a [u8] {
     // SAFETY: The caller guarantees the counted prefix and its borrow lifetime.
     let prefix = unsafe { slice::from_raw_parts(input, len) };
     let Some(start) = prefix.iter().rposition(|byte| byte & 0xc0 != 0x80) else {
@@ -415,6 +417,7 @@ mod tests {
     use super::CharBoundsOff;
     use super::c_int;
     use super::codepoint_bounds;
+    use super::encoded_len;
     use super::mb_utf_index_to_bytes;
     use super::mb_utflen;
     use super::utf_byte2len;
@@ -427,7 +430,6 @@ mod tests {
     use super::utf_ptr2len;
     use super::utf_ptr2len_len;
     use super::utf_valid_string;
-    use crate::encoding::encoded_len;
 
     /// Checks the exported length at standard and legacy range boundaries.
     #[test]

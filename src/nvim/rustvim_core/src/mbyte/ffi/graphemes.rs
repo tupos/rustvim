@@ -3,15 +3,15 @@
 use std::ffi::CStr;
 
 use rustvim_unicode::decoding::sequence_len;
-use rustvim_unicode::ffi::read_indexing_input;
-use rustvim_unicode::ffi::read_prefix;
-use rustvim_unicode::ffi::utf_cp_bounds;
-use rustvim_unicode::ffi::utf_ptr2char;
 use rustvim_unicode::graphemes::BoundaryClass;
 use rustvim_unicode::graphemes::IndicClass;
 use rustvim_unicode::graphemes::Properties;
 use rustvim_unicode::graphemes::grapheme_character;
 
+use super::codepoints::read_indexing_input;
+use super::codepoints::read_prefix;
+use super::codepoints::utf_cp_bounds;
+use super::codepoints::utf_ptr2char;
 use super::p_arshape;
 use super::p_tbidi;
 use crate::mbyte::graphemes::Cluster;
