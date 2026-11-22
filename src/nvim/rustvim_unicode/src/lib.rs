@@ -2,7 +2,7 @@
 
 /// UTF-8 byte-order mark removal.
 pub mod bom;
-/// Unicode case mapping and folding with Neovim's single-codepoint result rule.
+/// Generated Unicode case mappings.
 pub mod case;
 /// Unicode category predicates backed by vendored Unicode 18 data.
 pub mod classification;

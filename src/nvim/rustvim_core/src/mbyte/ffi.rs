@@ -1,9 +1,12 @@
 //! Native adapters for editor multibyte and display policies.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::ffi::CStr;
 
 use rustvim_unicode::bom;
+use rustvim_unicode::case::lowercase;
+use rustvim_unicode::case::uppercase;
 use rustvim_unicode::clusters::ClusterScanner;
 use rustvim_unicode::clusters::CodepointProperties;
 use rustvim_unicode::clusters::DisplayOptions;
@@ -17,6 +20,10 @@ use rustvim_unicode::latin::from_latin1;
 use rustvim_unicode::latin::from_latin9;
 use rustvim_unicode::words::WordClass;
 
+use super::case::Comparison;
+use super::case::compare_ignore_case;
+use super::case::fold;
+use super::case::map_case;
 use super::encoding_names;
 use super::encoding_names::EncodingKind;
 use super::latin;
@@ -347,6 +354,58 @@ pub extern "C" fn get_encoding_name(
         .map_or_else(std::ptr::null_mut, |name| {
             name.as_ptr().cast::<libc::c_char>().cast_mut()
         })
+}
+
+/// Folds a native value when its full Unicode fold contains one codepoint.
+///
+/// Invalid scalars, negative values, and legacy values beyond Unicode remain
+/// unchanged. The safe implementation leaves expanding folds unchanged too.
+#[unsafe(no_mangle)]
+pub extern "C" fn utf_fold(value: libc::c_int) -> libc::c_int {
+    map_case(value, fold)
+}
+
+/// Returns the locale-independent simple uppercase mapping for a native value.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustvim_toupper(value: libc::c_int) -> libc::c_int {
+    map_case(value, uppercase)
+}
+
+/// Returns the locale-independent simple lowercase mapping for a native value.
+#[unsafe(no_mangle)]
+pub extern "C" fn rustvim_tolower(value: libc::c_int) -> libc::c_int {
+    map_case(value, lowercase)
+}
+
+/// Compares strings case-insensitively through independent native byte limits.
+///
+/// # Safety
+///
+/// For each nonzero limit, the corresponding pointer must be non-null and
+/// readable and immutable for that many bytes or through the first NUL,
+/// whichever comes first. A zero limit does not access its pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_strnicmp(
+    first: *const libc::c_char,
+    second: *const libc::c_char,
+    first_len: usize,
+    second_len: usize,
+) -> libc::c_int {
+    let bytes = |input: *const libc::c_char, limit| {
+        (0..limit)
+            .map(move |offset| {
+                // SAFETY: The limit and take_while keep reads within the
+                // readable prefix through the first NUL.
+                unsafe { *input.cast::<u8>().add(offset) }
+            })
+            .take_while(|&byte| byte != 0)
+    };
+    match compare_ignore_case(bytes(first, first_len), bytes(second, second_len)) {
+        Comparison::EndOfInput(Ordering::Less) => -1,
+        Comparison::EndOfInput(Ordering::Equal) => 0,
+        Comparison::EndOfInput(Ordering::Greater) => 1,
+        Comparison::Mismatch { first, second } => first - second,
+    }
 }
 
 /// Converts Latin-1 or Latin-9 to a native UTF-8 allocation freed by xfree().
@@ -992,7 +1051,7 @@ pub unsafe extern "C" fn mb_string2cells_len(
     libc::c_int::try_from(super::string_cells(input)).unwrap_or(libc::c_int::MAX)
 }
 
-/// Checks native encoding, word classification, and display entry points.
+/// Checks native encoding, case, word classification, and display entry points.
 #[cfg(test)]
 mod tests {
     use super::NativeCharInfo;
@@ -1014,7 +1073,88 @@ mod tests {
     use super::utf_cluster_info;
     use super::utf_cluster_info_len;
     use super::utf_eat_space;
+    use super::utf_fold;
     use super::utf_ptr2cells;
+    use super::utf_strnicmp;
+
+    /// The C boundary preserves signed values and values outside the scalar range.
+    #[test]
+    fn native_folding_preserves_invalid_values() {
+        for value in [
+            i32::MIN,
+            -1,
+            0,
+            0xd800,
+            0xdbff,
+            0xdc00,
+            0xdfff,
+            0x110000,
+            9_000_000,
+            i32::MAX,
+        ] {
+            assert_eq!(utf_fold(value), value, "{value:#x}");
+        }
+    }
+
+    /// Checks exact C results, including byte fallback and legacy end markers.
+    #[test]
+    fn comparison_preserves_neovim_byte_rules() {
+        let cases: &[(&[u8], &[u8], i32)] = &[
+            (b"A", b"Z", -25),
+            ("K".as_bytes(), b"k", 0),
+            ("Ã".as_bytes(), "ã".as_bytes(), 0),
+            (b"A\0x", b"a\0Y", 0),
+            (b"\xc0\x80Z", b"", 0),
+            (b"a", b"a\x80", -1),
+            (b"\xc3", "Ã".as_bytes(), -1),
+            (b"\xe0\x83\xa0", "à".as_bytes(), 29),
+            (b"abc\x80DEF", b"ABC\x80def", -32),
+            ("Ｚ".as_bytes(), b"\xef\xbc\xff", 1),
+            (b"\xfd\xbf\xbf\xbf\xbf\xbf", b"a", i32::MAX - 97),
+        ];
+
+        for &(first, second, expected) in cases {
+            // SAFETY: Each byte limit is the corresponding slice's length.
+            let (actual, reversed) = unsafe {
+                (
+                    utf_strnicmp(
+                        first.as_ptr().cast(),
+                        second.as_ptr().cast(),
+                        first.len(),
+                        second.len(),
+                    ),
+                    utf_strnicmp(
+                        second.as_ptr().cast(),
+                        first.as_ptr().cast(),
+                        second.len(),
+                        first.len(),
+                    ),
+                )
+            };
+            assert_eq!(actual, expected, "{first:x?} {second:x?}");
+            assert_eq!(reversed, -expected, "{second:x?} {first:x?}");
+        }
+    }
+
+    /// Checks independently bounded, NUL-terminated, and empty native inputs.
+    #[test]
+    fn comparison_reads_only_within_each_native_input() {
+        let kelvin = "K".as_bytes();
+        let lower = c"k";
+        // SAFETY: kelvin supplies the exact counted bytes and lower has a NUL
+        // terminator. The null pointer is passed with a zero limit.
+        unsafe {
+            assert_eq!(
+                utf_strnicmp(kelvin.as_ptr().cast(), lower.as_ptr(), 3, usize::MAX),
+                0
+            );
+            assert_eq!(
+                utf_strnicmp(kelvin.as_ptr().cast(), lower.as_ptr(), 2, 1),
+                119
+            );
+            assert_eq!(utf_strnicmp(std::ptr::null(), lower.as_ptr(), 0, 1), -1);
+        }
+    }
 
     /// A malformed name may match a wide-encoding prefix.
     #[test]

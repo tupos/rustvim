@@ -1,6 +1,7 @@
 // vim: sw=4
 //! Renderer access to shared Unicode decoding and the native display policy.
 
+mod case;
 mod encoding_names;
 mod ffi;
 mod latin;

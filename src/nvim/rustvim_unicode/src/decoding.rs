@@ -78,7 +78,12 @@ pub fn decode(input: &[u8]) -> Result<DecodedCodepoint, DecodeError> {
 
 /// Completes one sequence after reading its leading byte.
 /// Stops at the first invalid continuation or after the sequence's last byte.
-pub(crate) fn decode_after_first(
+///
+/// # Errors
+///
+/// Returns an error for an invalid leading byte, invalid continuation, or
+/// incomplete sequence.
+pub fn decode_after_first(
     first: u8,
     mut remaining: impl Iterator<Item = u8>,
 ) -> Result<DecodedCodepoint, DecodeError> {
