@@ -62,6 +62,21 @@ unsafe extern "C" {
     /// The source must be non-null and readable for len bytes.
     fn xmemdupz(data: *const libc::c_void, len: usize) -> *mut libc::c_void;
 
+    /// Runs the C iconv loop and returns a native allocation freed by xfree().
+    ///
+    /// # Safety
+    ///
+    /// converter must point to a live C conversion with an open iconv descriptor.
+    /// input must satisfy iconv_string's counted input and decoder lookahead
+    /// requirements. Non-null length slots must be aligned and writable.
+    fn iconv_string(
+        converter: *const libc::c_void,
+        input: *const libc::c_char,
+        len: usize,
+        unconverted_len: *mut usize,
+        output_len: *mut usize,
+    ) -> *mut libc::c_char;
+
     /// Reports the offending start of an overlapping cell width range.
     fn cellwidths_report_overlap(start: i64);
 
@@ -418,6 +433,13 @@ pub unsafe extern "C" fn utf_strnicmp(
     }
 }
 
+// Native conversion tags shared by setup and dispatch, from mbyte_defs.h.
+const CONV_TO_UTF8: libc::c_int = 1;
+const CONV_9_TO_UTF8: libc::c_int = 2;
+const CONV_TO_LATIN1: libc::c_int = 3;
+const CONV_TO_LATIN9: libc::c_int = 4;
+const CONV_ICONV: libc::c_int = 5;
+
 /// C representation of the selected converter in mbyte.h.
 #[repr(C)]
 pub struct NativeConversionPlan {
@@ -434,12 +456,6 @@ pub struct NativeConversionPlan {
 impl From<Conversion> for NativeConversionPlan {
     /// Encodes the selected converter using the CONV_* values in mbyte_defs.h.
     fn from(conversion: Conversion) -> Self {
-        const CONV_TO_UTF8: libc::c_int = 1;
-        const CONV_9_TO_UTF8: libc::c_int = 2;
-        const CONV_TO_LATIN1: libc::c_int = 3;
-        const CONV_TO_LATIN9: libc::c_int = 4;
-        const CONV_ICONV: libc::c_int = 5;
-
         let (kind, factor) = match conversion {
             Conversion::ToUtf8(LatinEncoding::Latin1) => (CONV_TO_UTF8, 2),
             Conversion::ToUtf8(LatinEncoding::Latin9) => (CONV_9_TO_UTF8, 3),
@@ -489,71 +505,65 @@ pub unsafe extern "C" fn rustvim_conversion_plan(
     .into()
 }
 
-/// Converts Latin-1 or Latin-9 to a native UTF-8 allocation freed by xfree().
-/// Counted NUL bytes contribute to the result length. A separate NUL terminates
-/// the allocation.
+/// Runs the selected converter and returns a native allocation freed by xfree().
+/// A failed conversion returns null and leaves the length slots alone.
 ///
 /// # Safety
 ///
-/// input must be non-null and readable for len immutable bytes in one
-/// allocation, with len <= isize::MAX. When output_len is non-null, it must
-/// be aligned and writable for one size_t and must not overlap input.
+/// For a built-in conversion, input must be non-null and readable for len
+/// immutable bytes in one allocation, with len <= isize::MAX. Conversion to
+/// Latin requires strict to point to a readable bool and native width settings
+/// to be stable on the editor thread. For iconv, converter and input must satisfy
+/// iconv_string's requirements. Non-null length slots must be aligned,
+/// writable, and separate from the input. They may alias each other.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_latin_to_utf8(
+pub unsafe extern "C" fn rustvim_string_convert(
+    converter: *const libc::c_void,
+    kind: libc::c_int,
+    strict: *const bool,
     input: *const libc::c_char,
     len: usize,
-    latin9: bool,
-    output_len: *mut usize,
-) -> *mut libc::c_char {
-    // SAFETY: The caller supplies the readable byte range in one allocation.
-    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
-    let output = if input.is_ascii() {
-        Cow::Borrowed(input)
-    } else if latin9 {
-        Cow::Owned(from_latin9(input).into_bytes())
-    } else {
-        Cow::Owned(from_latin1(input).into_bytes())
-    };
-    let result = copy_native_string(&output);
-    if !output_len.is_null() {
-        // SAFETY: The caller supplies a writable length slot.
-        unsafe { output_len.write(output.len()) };
-    }
-    result
-}
-
-/// Converts counted UTF-8 to a native Latin allocation owned by the C caller.
-/// Strict conversion returns null for unrepresentable values. The native
-/// width policy determines which replacements occupy more than one byte.
-///
-/// # Safety
-///
-/// input must be non-null and readable for len immutable bytes in one
-/// allocation, with len <= isize::MAX. Each non-null length slot must be
-/// aligned, writable for one size_t, and separate from the input bytes.
-/// Call on the editor thread while native width options remain stable.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_utf8_to_latin(
-    input: *const libc::c_char,
-    len: usize,
-    latin9: bool,
-    strict: bool,
     output_len: *mut usize,
     unconverted_len: *mut usize,
 ) -> *mut libc::c_char {
-    // SAFETY: The caller provides the immutable counted byte range.
-    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
-    let encoding = if latin9 {
-        LatinEncoding::Latin9
-    } else {
-        LatinEncoding::Latin1
+    let (encoding, to_utf8) = match kind {
+        CONV_TO_UTF8 => (LatinEncoding::Latin1, true),
+        CONV_9_TO_UTF8 => (LatinEncoding::Latin9, true),
+        CONV_TO_LATIN1 => (LatinEncoding::Latin1, false),
+        CONV_TO_LATIN9 => (LatinEncoding::Latin9, false),
+        CONV_ICONV => {
+            // SAFETY: The caller supplies the configured converter and native buffers.
+            return unsafe { iconv_string(converter, input, len, unconverted_len, output_len) };
+        }
+        _ => return std::ptr::null_mut(),
     };
-    let report_unconverted = !unconverted_len.is_null();
-    let conversion = latin::encode(encoding, input, strict, report_unconverted, |value| {
-        super::character_cells(value, width_options())
-    });
-    let Ok(conversion) = conversion else {
-        return std::ptr::null_mut();
+
+    // SAFETY: The caller supplies the immutable counted byte range.
+    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
+    let conversion = if to_utf8 {
+        let bytes = if input.is_ascii() {
+            Cow::Borrowed(input)
+        } else {
+            let text = match encoding {
+                LatinEncoding::Latin1 => from_latin1(input),
+                LatinEncoding::Latin9 => from_latin9(input),
+            };
+            Cow::Owned(text.into_bytes())
+        };
+        latin::LatinConversion {
+            bytes,
+            unconverted: None,
+        }
+    } else {
+        // SAFETY: The caller provides the strictness flag for conversion to Latin.
+        let strict = unsafe { strict.read() };
+        let report_unconverted = !unconverted_len.is_null();
+        let Ok(conversion) = latin::encode(encoding, input, strict, report_unconverted, |value| {
+            super::character_cells(value, width_options())
+        }) else {
+            return std::ptr::null_mut();
+        };
+        conversion
     };
     let result = copy_native_string(&conversion.bytes);
     if let Some(remaining) = conversion.unconverted {
@@ -1135,6 +1145,8 @@ pub unsafe extern "C" fn mb_string2cells_len(
 /// Checks native encoding, case, word classification, and display entry points.
 #[cfg(test)]
 mod tests {
+    use super::CONV_9_TO_UTF8;
+    use super::CONV_TO_LATIN1;
     use super::NativeCharInfo;
     use super::NativeStrCharInfo;
     use super::mb_get_class_tab;
@@ -1147,6 +1159,7 @@ mod tests {
     use super::rustvim_bom_size;
     use super::rustvim_conversion_plan;
     use super::rustvim_extract_locale_codeset;
+    use super::rustvim_string_convert;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
     use super::utf_allow_break_before;
@@ -1194,6 +1207,60 @@ mod tests {
             assert_eq!(plan.factor, 4);
             assert_eq!(plan.from_is_utf8, from_as_utf8);
             assert_eq!(plan.to_is_utf8, to_as_utf8);
+        }
+    }
+
+    /// The built-in dispatcher preserves counted NULs, strict errors, and tail lengths.
+    #[test]
+    fn conversion_dispatch_preserves_counted_latin_results() {
+        unsafe extern "C" {
+            /// Releases an allocation produced by the native converter.
+            ///
+            /// # Safety
+            ///
+            /// The pointer must identify a live allocation owned by the caller.
+            fn xfree(ptr: *mut libc::c_void);
+        }
+
+        for (kind, input, strict, expected, tail) in [
+            (
+                CONV_9_TO_UTF8,
+                b"\xa4\0Z".as_slice(),
+                false,
+                Some("€\0Z".as_bytes()),
+                99,
+            ),
+            (CONV_TO_LATIN1, b"A\xe2(", false, Some(b"A".as_slice()), 2),
+            (CONV_TO_LATIN1, "界".as_bytes(), true, None, 99),
+        ] {
+            let mut output_len = input.len();
+            let mut unconverted = 99;
+            // SAFETY: All inputs and length slots are valid. The built-in paths
+            // use no iconv descriptor or native display width for these cases.
+            let result = unsafe {
+                rustvim_string_convert(
+                    std::ptr::null(),
+                    kind,
+                    &strict,
+                    input.as_ptr().cast(),
+                    input.len(),
+                    &mut output_len,
+                    &mut unconverted,
+                )
+            };
+            assert_eq!(result.is_null(), expected.is_none());
+            assert_eq!(unconverted, tail);
+            let Some(expected) = expected else {
+                assert_eq!(output_len, input.len());
+                continue;
+            };
+            assert_eq!(output_len, expected.len());
+            // SAFETY: Success returns output_len bytes plus a NUL in one allocation.
+            let output = unsafe { std::slice::from_raw_parts(result.cast::<u8>(), output_len + 1) };
+            assert_eq!(&output[..output_len], expected);
+            assert_eq!(output[output_len], 0);
+            // SAFETY: The allocation is no longer borrowed and this test owns it.
+            unsafe { xfree(result.cast()) };
         }
     }
 

@@ -647,8 +647,8 @@ void *my_iconv_open(char *to, char *from)
 // sequence and set "*unconvlenp" to the length of it.
 // Returns the converted string in allocated memory.  NULL for an error.
 // If resultlenp is not NULL, sets it to the result length in bytes.
-static char *iconv_string(const vimconv_T *const vcp, const char *str, size_t slen,
-                          size_t *unconvlenp, size_t *resultlenp)
+char *iconv_string(const vimconv_T *const vcp, const char *str, size_t slen,
+                   size_t *unconvlenp, size_t *resultlenp)
   FUNC_ATTR_NONNULL_ARG(1)
 {
   char *to;
@@ -810,31 +810,12 @@ char *string_convert(const vimconv_T *const vcp, char *ptr, size_t *lenp)
 // set to the number of remaining bytes.
 char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, size_t *unconvlenp)
 {
-  size_t len;
-  if (lenp == NULL) {
-    len = strlen(ptr);
-  } else {
-    len = *lenp;
-  }
+  const size_t len = lenp == NULL ? strlen(ptr) : *lenp;
   if (len == 0) {
     return xstrdup("");
   }
 
-  switch (vcp->vc_type) {
-  case CONV_TO_UTF8:
-  case CONV_9_TO_UTF8:
-    return rustvim_latin_to_utf8(ptr, len, vcp->vc_type == CONV_9_TO_UTF8, lenp);
-
-  case CONV_TO_LATIN1:
-  case CONV_TO_LATIN9:
-    return rustvim_utf8_to_latin(ptr, len, vcp->vc_type == CONV_TO_LATIN9, vcp->vc_fail,
-                                lenp, unconvlenp);
-
-  case CONV_ICONV:
-    return iconv_string(vcp, ptr, len, unconvlenp, lenp);
-  }
-
-  return NULL;
+  return rustvim_string_convert(vcp, vcp->vc_type, &vcp->vc_fail, ptr, len, lenp, unconvlenp);
 }
 
 void cellwidths_report_overlap(varnumber_T start)
