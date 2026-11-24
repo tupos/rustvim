@@ -2,6 +2,7 @@
 
 pub(super) mod codepoints;
 pub(super) mod graphemes;
+mod iconv;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -61,21 +62,6 @@ unsafe extern "C" {
     ///
     /// The source must be non-null and readable for len bytes.
     fn xmemdupz(data: *const libc::c_void, len: usize) -> *mut libc::c_void;
-
-    /// Runs the C iconv loop and returns a native allocation freed by xfree().
-    ///
-    /// # Safety
-    ///
-    /// converter must point to a live C conversion with an open iconv descriptor.
-    /// input must satisfy iconv_string's counted input and decoder lookahead
-    /// requirements. Non-null length slots must be aligned and writable.
-    fn iconv_string(
-        converter: *const libc::c_void,
-        input: *const libc::c_char,
-        len: usize,
-        unconverted_len: *mut usize,
-        output_len: *mut usize,
-    ) -> *mut libc::c_char;
 
     /// Reports the offending start of an overlapping cell width range.
     fn cellwidths_report_overlap(start: i64);
@@ -512,13 +498,13 @@ pub unsafe extern "C" fn rustvim_conversion_plan(
 ///
 /// For a built-in conversion, input must be non-null and readable for len
 /// immutable bytes in one allocation, with len <= isize::MAX. Conversion to
-/// Latin requires strict to point to a readable bool and native width settings
-/// to be stable on the editor thread. For iconv, converter and input must satisfy
-/// iconv_string's requirements. Non-null length slots must be aligned,
-/// writable, and separate from the input. They may alias each other.
+/// Latin or iconv requires a readable strict flag and stable display settings
+/// on the editor thread. For iconv, descriptor and input must satisfy
+/// iconv::convert_string's requirements. Non-null length slots must be
+/// aligned, writable, and separate from the input. They may alias each other.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rustvim_string_convert(
-    converter: *const libc::c_void,
+    descriptor: *mut libc::c_void,
     kind: libc::c_int,
     strict: *const bool,
     input: *const libc::c_char,
@@ -526,14 +512,38 @@ pub unsafe extern "C" fn rustvim_string_convert(
     output_len: *mut usize,
     unconverted_len: *mut usize,
 ) -> *mut libc::c_char {
+    let finish = |bytes: &[u8], unconverted| {
+        let result = copy_native_string(bytes);
+        if let Some(remaining) = unconverted {
+            // SAFETY: A converter reports a tail only if the caller supplied a slot.
+            unsafe { unconverted_len.write(remaining) };
+        }
+        if !output_len.is_null() {
+            // SAFETY: The caller supplies a writable length slot.
+            unsafe { output_len.write(bytes.len()) };
+        }
+        result
+    };
     let (encoding, to_utf8) = match kind {
         CONV_TO_UTF8 => (LatinEncoding::Latin1, true),
         CONV_9_TO_UTF8 => (LatinEncoding::Latin9, true),
         CONV_TO_LATIN1 => (LatinEncoding::Latin1, false),
         CONV_TO_LATIN9 => (LatinEncoding::Latin9, false),
         CONV_ICONV => {
-            // SAFETY: The caller supplies the configured converter and native buffers.
-            return unsafe { iconv_string(converter, input, len, unconverted_len, output_len) };
+            // SAFETY: The caller supplies the configured descriptor, readable
+            // input and strict flag, and stable native display options.
+            let result = unsafe {
+                iconv::convert_string(
+                    descriptor,
+                    input,
+                    len,
+                    strict.read(),
+                    !unconverted_len.is_null(),
+                )
+            };
+            return result.map_or_else(std::ptr::null_mut, |result| {
+                finish(&result.bytes, result.unconverted)
+            });
         }
         _ => return std::ptr::null_mut(),
     };
@@ -565,16 +575,7 @@ pub unsafe extern "C" fn rustvim_string_convert(
         };
         conversion
     };
-    let result = copy_native_string(&conversion.bytes);
-    if let Some(remaining) = conversion.unconverted {
-        // SAFETY: The conversion reports a tail only for a writable slot.
-        unsafe { unconverted_len.write(remaining) };
-    }
-    if !output_len.is_null() {
-        // SAFETY: The caller supplies a writable length slot.
-        unsafe { output_len.write(conversion.bytes.len()) };
-    }
-    result
+    finish(&conversion.bytes, conversion.unconverted)
 }
 
 /// Sorts native width ranges and installs an owned Rust table.
@@ -1239,7 +1240,7 @@ mod tests {
             // use no iconv descriptor or native display width for these cases.
             let result = unsafe {
                 rustvim_string_convert(
-                    std::ptr::null(),
+                    std::ptr::null_mut(),
                     kind,
                     &strict,
                     input.as_ptr().cast(),

@@ -137,8 +137,16 @@ ConversionPlan rustvim_conversion_plan(const char *from, bool from_unicode_is_ut
                                        const char *to, bool to_unicode_is_utf8)
   REAL_FATTR_NONNULL_ALL REAL_FATTR_PURE;
 
+/// Opens a converter after removing any Vim-specific encoding prefix.
+DLLEXPORT void *my_iconv_open(char *to, char *from) REAL_FATTR_NONNULL_ALL;
+/// Converts one chunk or resets shift state when input and input_left are NULL.
+size_t rustvim_iconv(iconv_t descriptor, const char **input, size_t *input_left,
+                     char **output, size_t *output_left);
+/// Releases a converter opened by my_iconv_open().
+int rustvim_iconv_close(iconv_t descriptor);
+
 /// Runs the configured converter on nonempty counted input.
-char *rustvim_string_convert(const vimconv_T *vcp, int kind, const bool *strict,
+char *rustvim_string_convert(iconv_t descriptor, int kind, const bool *strict,
                              const char *input, size_t len, size_t *output_len,
                              size_t *unconverted_len);
 

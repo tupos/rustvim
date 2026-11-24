@@ -821,7 +821,7 @@ retry:
 
   if (iconv_fd != (iconv_t)-1) {
     // aborted conversion with iconv(), close the descriptor
-    iconv_close(iconv_fd);
+    rustvim_iconv_close(iconv_fd);
     iconv_fd = (iconv_t)-1;
   }
 
@@ -1100,7 +1100,7 @@ retry:
               }
               fio_flags = 0;  // don't convert this
               if (iconv_fd != (iconv_t)-1) {
-                iconv_close(iconv_fd);
+                rustvim_iconv_close(iconv_fd);
                 iconv_fd = (iconv_t)-1;
               }
             }
@@ -1178,8 +1178,7 @@ retry:
         // If there is conversion error or not enough room try using
         // another conversion.  Except for when there is no
         // alternative (help files).
-        while ((iconv(iconv_fd, (void *)&fromp, &from_size,
-                      &top, &to_size)
+        while ((rustvim_iconv(iconv_fd, &fromp, &from_size, &top, &to_size)
                 == (size_t)-1 && ICONV_ERRNO != ICONV_EINVAL)
                || from_size > CONV_RESTLEN) {
           if (can_retry) {
@@ -1741,7 +1740,7 @@ failed:
     xfree(fenc);
   }
   if (iconv_fd != (iconv_t)-1) {
-    iconv_close(iconv_fd);
+    rustvim_iconv_close(iconv_fd);
   }
 
   if (!read_buffer && !read_stdin) {

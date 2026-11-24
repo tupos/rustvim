@@ -6,6 +6,7 @@ mod clusters;
 mod encoding_names;
 mod ffi;
 mod graphemes;
+mod iconv;
 mod latin;
 mod printability;
 mod punctuation;

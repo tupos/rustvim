@@ -21,14 +21,6 @@ typedef enum {
   BACKWARD_FILE = -3,
 } Direction;
 
-/// Used to track the status of external functions.
-/// Currently only used for iconv().
-typedef enum {
-  kUnknown,
-  kWorking,
-  kBroken,
-} WorkingStatus;
-
 /// The scope of a working-directory command like `:cd`. Enumerated from lowest to highest.
 typedef enum {
   kCdScopeInvalid = -1,

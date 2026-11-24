@@ -606,120 +606,6 @@ char *enc_locale(void)
   return enc_canonize(codeset);
 }
 
-// Call iconv_open() with a check if iconv() works properly (there are broken
-// versions).
-// Returns (void *)-1 if failed.
-// (should return iconv_t, but that causes problems with prototypes).
-void *my_iconv_open(char *to, char *from)
-{
-#define ICONV_TESTLEN 400
-  char tobuf[ICONV_TESTLEN];
-  static WorkingStatus iconv_working = kUnknown;
-
-  if (iconv_working == kBroken) {
-    return (void *)-1;          // detected a broken iconv() previously
-  }
-  iconv_t fd = iconv_open(enc_skip(to), enc_skip(from));
-
-  if (fd != (iconv_t)-1 && iconv_working == kUnknown) {
-    // Do a dummy iconv() call to check if it actually works.  There is a
-    // version of iconv() on Linux that is broken.  We can't ignore it,
-    // because it's wide-spread.  The symptoms are that after outputting
-    // the initial shift state the "to" pointer is NULL and conversion
-    // stops for no apparent reason after about 8160 characters.
-    char *p = tobuf;
-    size_t tolen = ICONV_TESTLEN;
-    iconv(fd, NULL, NULL, &p, &tolen);
-    if (p == NULL) {
-      iconv_working = kBroken;
-      iconv_close(fd);
-      fd = (iconv_t)-1;
-    } else {
-      iconv_working = kWorking;
-    }
-  }
-
-  return (void *)fd;
-}
-
-// Convert the string "str[slen]" with iconv().
-// If "unconvlenp" is not NULL handle the string ending in an incomplete
-// sequence and set "*unconvlenp" to the length of it.
-// Returns the converted string in allocated memory.  NULL for an error.
-// If resultlenp is not NULL, sets it to the result length in bytes.
-char *iconv_string(const vimconv_T *const vcp, const char *str, size_t slen,
-                   size_t *unconvlenp, size_t *resultlenp)
-  FUNC_ATTR_NONNULL_ARG(1)
-{
-  char *to;
-  size_t len = 0;
-  size_t done = 0;
-  char *result = NULL;
-
-  const char *from = str;
-  size_t fromlen = slen;
-  while (true) {
-    if (len == 0 || ICONV_ERRNO == ICONV_E2BIG) {
-      // Allocate enough room for most conversions.  When re-allocating
-      // increase the buffer size.
-      len = len + fromlen * 2 + 40;
-      char *p = xmalloc(len);
-      if (done > 0) {
-        memmove(p, result, done);
-      }
-      xfree(result);
-      result = p;
-    }
-
-    to = result + done;
-    size_t tolen = len - done - 2;
-    // Avoid a warning for systems with a wrong iconv() prototype by
-    // casting the second argument to void *.
-    if (iconv(vcp->vc_fd, (void *)&from, &fromlen, &to, &tolen) != SIZE_MAX) {
-      // Finished, append a NUL.
-      *to = NUL;
-      break;
-    }
-
-    // Check both ICONV_EINVAL and EINVAL, because the dynamically loaded
-    // iconv library may use one of them.
-    if (!vcp->vc_fail && unconvlenp != NULL
-        && (ICONV_ERRNO == ICONV_EINVAL || ICONV_ERRNO == EINVAL)) {
-      // Handle an incomplete sequence at the end.
-      *to = NUL;
-      *unconvlenp = fromlen;
-      break;
-    } else if (!vcp->vc_fail
-               && (ICONV_ERRNO == ICONV_EILSEQ || ICONV_ERRNO == EILSEQ
-                   || ICONV_ERRNO == ICONV_EINVAL || ICONV_ERRNO == EINVAL)) {
-      // Check both ICONV_EILSEQ and EILSEQ, because the dynamically loaded
-      // iconv library may use one of them.
-
-      // Can't convert: insert a '?' and skip a character.  This assumes
-      // conversion from 'encoding' to something else.  In other
-      // situations we don't know what to skip anyway.
-      *to++ = '?';
-      if (utf_ptr2cells(from) > 1) {
-        *to++ = '?';
-      }
-      int l = utfc_ptr2len_len(from, (int)fromlen);
-      from += l;
-      fromlen -= (size_t)l;
-    } else if (ICONV_ERRNO != ICONV_E2BIG) {
-      // conversion failed
-      XFREE_CLEAR(result);
-      break;
-    }
-    // Not enough room or skipping illegal sequence.
-    done = (size_t)(to - result);
-  }
-
-  if (resultlenp != NULL && result != NULL) {
-    *resultlenp = (size_t)(to - result);
-  }
-  return result;
-}
-
 /// iconv() function
 void f_iconv(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
 {
@@ -770,7 +656,7 @@ int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is_utf8, cha
 {
   // Reset to no conversion.
   if (vcp->vc_type == CONV_ICONV && vcp->vc_fd != (iconv_t)-1) {
-    iconv_close(vcp->vc_fd);
+    rustvim_iconv_close(vcp->vc_fd);
   }
   *vcp = (vimconv_T)MBYTE_NONE_CONV;
 
@@ -815,7 +701,9 @@ char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, si
     return xstrdup("");
   }
 
-  return rustvim_string_convert(vcp, vcp->vc_type, &vcp->vc_fail, ptr, len, lenp, unconvlenp);
+  const iconv_t descriptor = vcp->vc_type == CONV_ICONV ? vcp->vc_fd : NULL;
+  return rustvim_string_convert(descriptor, vcp->vc_type, &vcp->vc_fail,
+                                ptr, len, lenp, unconvlenp);
 }
 
 void cellwidths_report_overlap(varnumber_T start)
