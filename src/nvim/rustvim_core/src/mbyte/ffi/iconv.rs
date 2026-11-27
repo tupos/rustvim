@@ -1,12 +1,14 @@
 //! Native iconv bindings and adapters for Vim's C callers.
 
+use std::ffi::CStr;
 use std::sync::OnceLock;
 
 use libc::c_char;
 use libc::c_int;
 use libc::c_void;
 
-use super::enc_skip;
+use super::encoding_names::EncodingKind;
+use super::encoding_prefix_len;
 use super::graphemes::utfc_ptr2len_len;
 use super::utf_ptr2cells;
 use crate::mbyte::iconv::Converted;
@@ -16,7 +18,7 @@ use crate::mbyte::iconv::StepError;
 use crate::mbyte::iconv::convert;
 
 /// Error sentinel returned by the native iconv_open function.
-const OPEN_FAILED: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
+pub(super) const OPEN_FAILED: *mut c_void = std::ptr::without_provenance_mut(usize::MAX);
 
 /// Result of the legacy reset probe, initialized by the first successful open.
 static ICONV_WORKS: OnceLock<bool> = OnceLock::new();
@@ -66,25 +68,46 @@ unsafe extern "C" {
 ///
 /// # Safety
 ///
-/// Both names must identify readable NUL-terminated strings.
+/// Both names must identify readable, immutable NUL-terminated strings.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn my_iconv_open(to: *mut c_char, from: *mut c_char) -> *mut c_void {
+    // SAFETY: The caller supplies readable NUL-terminated strings.
+    let (to, from) = unsafe { (CStr::from_ptr(to), CStr::from_ptr(from)) };
+    open(to, None, from, None).unwrap_or(OPEN_FAILED)
+}
+
+/// Opens a descriptor with the effective encodings selected for the conversion.
+/// A missing class uses the supplied name, as required by C streaming callers.
+pub(super) fn open(
+    to: &CStr,
+    destination: Option<EncodingKind>,
+    from: &CStr,
+    source: Option<EncodingKind>,
+) -> Option<*mut c_void> {
     if ICONV_WORKS.get() == Some(&false) {
-        return OPEN_FAILED;
+        return None;
     }
-    // SAFETY: The caller supplies readable strings and enc_skip points into them.
-    let descriptor = unsafe { iconv_open(enc_skip(to), enc_skip(from)) };
-    if descriptor == OPEN_FAILED
-        || *ICONV_WORKS.get_or_init(|| {
-            // SAFETY: This call owns a live, newly opened descriptor.
-            unsafe { reset_probe(descriptor) }
-        })
-    {
-        return descriptor;
+    let name_ptr = |spelling: &CStr, encoding| match encoding {
+        Some(EncodingKind::Utf8) => c"utf-8".as_ptr(),
+        _ => spelling
+            .as_ptr()
+            .wrapping_add(encoding_prefix_len(spelling.to_bytes())),
+    };
+    // SAFETY: Both names are NUL-terminated. Prefix removal stays within the
+    // original strings, which remain borrowed for this call.
+    let descriptor = unsafe { iconv_open(name_ptr(to, destination), name_ptr(from, source)) };
+    if descriptor == OPEN_FAILED {
+        return None;
+    }
+    if *ICONV_WORKS.get_or_init(|| {
+        // SAFETY: This call owns a live, newly opened descriptor.
+        unsafe { reset_probe(descriptor) }
+    }) {
+        return Some(descriptor);
     }
     // SAFETY: This call owns the descriptor and will not return it to the caller.
     unsafe { iconv_close(descriptor) };
-    OPEN_FAILED
+    None
 }
 
 /// Tests the first descriptor for the historical reset bug that clears the output pointer.

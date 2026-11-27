@@ -15,8 +15,6 @@ use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
 use rustvim_unicode::latin::LatinEncoding;
-use rustvim_unicode::latin::from_latin1;
-use rustvim_unicode::latin::from_latin9;
 use rustvim_unicode::words::WordClass;
 
 use self::codepoints::utf_ptr2char;
@@ -32,7 +30,7 @@ use super::clusters::cluster_info;
 use super::clusters::string_cells_until_nul;
 use super::encoding_names;
 use super::encoding_names::EncodingKind;
-use super::latin;
+use super::latin::Converter as LatinConverter;
 use super::printability;
 use super::punctuation;
 use super::width::WidthOptions;
@@ -200,11 +198,15 @@ fn native_encoding_kind(name: &CStr) -> Option<EncodingKind> {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn enc_skip(name: *mut libc::c_char) -> *mut libc::c_char {
     // SAFETY: The caller supplies the string and excludes concurrent writes.
-    let bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
-    let text = encoding_name_prefix(bytes);
-    let offset = text.len() - encoding_names::skip_prefix(text).len();
+    let name_bytes = unsafe { CStr::from_ptr(name) }.to_bytes();
     // SAFETY: The prefix ends within the original string, including its NUL.
-    unsafe { name.add(offset) }
+    unsafe { name.add(encoding_prefix_len(name_bytes)) }
+}
+
+/// Returns the byte length of a native 2byte- or 8bit- prefix.
+fn encoding_prefix_len(bytes: &[u8]) -> usize {
+    let text = encoding_name_prefix(bytes);
+    text.len() - encoding_names::skip_prefix(text).len()
 }
 
 /// Normalizes an encoding name and returns a native allocation for xfree().
@@ -420,98 +422,189 @@ pub unsafe extern "C" fn utf_strnicmp(
 }
 
 // Native conversion tags shared by setup and dispatch, from mbyte_defs.h.
+const CONV_NONE: libc::c_int = 0;
 const CONV_TO_UTF8: libc::c_int = 1;
 const CONV_9_TO_UTF8: libc::c_int = 2;
 const CONV_TO_LATIN1: libc::c_int = 3;
 const CONV_TO_LATIN9: libc::c_int = 4;
 const CONV_ICONV: libc::c_int = 5;
 
-/// C representation of the selected converter in mbyte.h.
+/// C ABI of vimconv_T from mbyte_defs.h.
 #[repr(C)]
-pub struct NativeConversionPlan {
-    /// CONV_* value to install once setup succeeds.
+pub struct NativeConverter {
+    /// CONV_* tag that native callers initialize before the first setup.
     kind: libc::c_int,
     /// Maximal expansion factor.
     factor: libc::c_int,
-    /// Use UTF-8 as the source name when opening iconv.
-    from_is_utf8: bool,
-    /// Use UTF-8 as the destination name when opening iconv.
-    to_is_utf8: bool,
+    /// Native iconv descriptor when kind is CONV_ICONV.
+    descriptor: *mut libc::c_void,
+    /// Treat invalid input as an error in lossy conversion paths.
+    strict: bool,
 }
 
-impl From<Conversion> for NativeConversionPlan {
-    /// Encodes the selected converter using the CONV_* values in mbyte_defs.h.
-    fn from(conversion: Conversion) -> Self {
-        let (kind, factor) = match conversion {
-            Conversion::ToUtf8(LatinEncoding::Latin1) => (CONV_TO_UTF8, 2),
-            Conversion::ToUtf8(LatinEncoding::Latin9) => (CONV_9_TO_UTF8, 3),
-            Conversion::FromUtf8(LatinEncoding::Latin1) => (CONV_TO_LATIN1, 1),
-            Conversion::FromUtf8(LatinEncoding::Latin9) => (CONV_TO_LATIN9, 1),
+impl NativeConverter {
+    /// Reset state corresponding to MBYTE_NONE_CONV.
+    const NONE: Self = Self {
+        kind: CONV_NONE,
+        factor: 1,
+        descriptor: std::ptr::null_mut(),
+        strict: false,
+    };
+
+    /// Selects a converter for native names and prepares its C state.
+    fn for_names(
+        from: &CStr,
+        from_unicode_is_utf8: bool,
+        to: &CStr,
+        to_unicode_is_utf8: bool,
+    ) -> Option<Self> {
+        if from.is_empty() || to.is_empty() || from == to {
+            return Some(Self::NONE);
+        }
+
+        match super::select_conversion(
+            native_encoding_kind(from),
+            from_unicode_is_utf8,
+            native_encoding_kind(to),
+            to_unicode_is_utf8,
+        ) {
+            Conversion::Latin(latin) => Some(Self::from(latin)),
             Conversion::Iconv {
-                from_is_utf8,
-                to_is_utf8,
-            } => {
-                return Self {
-                    kind: CONV_ICONV,
-                    factor: 4,
-                    from_is_utf8,
-                    to_is_utf8,
-                };
-            }
-        };
-        Self {
-            kind,
-            factor,
-            from_is_utf8: false,
-            to_is_utf8: false,
+                source,
+                destination,
+            } => Some(Self {
+                kind: CONV_ICONV,
+                factor: 4,
+                descriptor: iconv::open(to, destination, from, source)?,
+                ..Self::NONE
+            }),
         }
     }
 }
 
-/// Selects the converter for two distinct, nonempty canonical encoding names.
+impl From<LatinConverter> for NativeConverter {
+    /// Encodes the built-in converter tag and expansion factor for C.
+    fn from(converter: LatinConverter) -> Self {
+        let (kind, factor) = match converter {
+            LatinConverter::ToUtf8(LatinEncoding::Latin1) => (CONV_TO_UTF8, 2),
+            LatinConverter::ToUtf8(LatinEncoding::Latin9) => (CONV_9_TO_UTF8, 3),
+            LatinConverter::FromUtf8(LatinEncoding::Latin1) => (CONV_TO_LATIN1, 1),
+            LatinConverter::FromUtf8(LatinEncoding::Latin9) => (CONV_TO_LATIN9, 1),
+        };
+        Self {
+            kind,
+            factor,
+            ..Self::NONE
+        }
+    }
+}
+
+/// Sets up conversion between canonical names, treating wide encodings as UTF-8.
 ///
 /// # Safety
-///
-/// Both names must point to readable, immutable NUL-terminated strings.
+/// The caller must meet convert_setup_ext's requirements.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_conversion_plan(
+pub unsafe extern "C" fn convert_setup(
+    converter: *mut NativeConverter,
+    from: *const libc::c_char,
+    to: *const libc::c_char,
+) -> libc::c_int {
+    // SAFETY: The same converter and name requirements apply to both entry points.
+    unsafe { convert_setup_ext(converter, from, true, to, true) }
+}
+
+/// Resets the converter and sets up conversion between the requested encodings.
+/// A null or empty name, or two equal names, leaves conversion disabled.
+/// Returns 1 on success or 0 for an unsupported conversion.
+///
+/// # Safety
+/// converter must point to exclusive, writable vimconv_T storage. Its kind
+/// must be initialized. For CONV_ICONV the descriptor must be initialized and
+/// either live and owned by the converter or the iconv failure sentinel.
+/// Non-null names must point to readable, immutable NUL-terminated strings
+/// outside that storage.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn convert_setup_ext(
+    converter: *mut NativeConverter,
     from: *const libc::c_char,
     from_unicode_is_utf8: bool,
     to: *const libc::c_char,
     to_unicode_is_utf8: bool,
-) -> NativeConversionPlan {
-    // SAFETY: The caller supplies both readable C strings.
-    let (from, to) = unsafe { (CStr::from_ptr(from), CStr::from_ptr(to)) };
-    super::select_conversion(
-        native_encoding_kind(from),
-        from_unicode_is_utf8,
-        native_encoding_kind(to),
-        to_unicode_is_utf8,
-    )
-    .into()
+) -> libc::c_int {
+    // SAFETY: Only the kind is initialized on first use. When it identifies a
+    // live iconv descriptor, the caller owns that descriptor and relinquishes it here.
+    unsafe {
+        if (*converter).kind == CONV_ICONV && (*converter).descriptor != iconv::OPEN_FAILED {
+            iconv::rustvim_iconv_close((*converter).descriptor);
+        }
+    }
+
+    let configured = if from.is_null() || to.is_null() {
+        Some(NativeConverter::NONE)
+    } else {
+        // SAFETY: Both non-null names point to readable, immutable C strings.
+        let (from, to) = unsafe { (CStr::from_ptr(from), CStr::from_ptr(to)) };
+        NativeConverter::for_names(from, from_unicode_is_utf8, to, to_unicode_is_utf8)
+    };
+    let status = libc::c_int::from(configured.is_some());
+    // SAFETY: The caller owns this writable storage. Write every field, including
+    // the descriptor sentinel that C callers receive when setup fails.
+    unsafe {
+        converter.write(configured.unwrap_or(NativeConverter {
+            descriptor: iconv::OPEN_FAILED,
+            ..NativeConverter::NONE
+        }));
+    }
+    status
 }
 
-/// Runs the selected converter and returns a native allocation freed by xfree().
-/// A failed conversion returns null and leaves the length slots alone.
+/// Converts a counted or NUL-terminated string using the configured converter.
 ///
 /// # Safety
-///
-/// For a built-in conversion, input must be non-null and readable for len
-/// immutable bytes in one allocation, with len <= isize::MAX. Conversion to
-/// Latin or iconv requires a readable strict flag and stable display settings
-/// on the editor thread. For iconv, descriptor and input must satisfy
-/// iconv::convert_string's requirements. Non-null length slots must be
-/// aligned, writable, and separate from the input. They may alias each other.
+/// The caller must meet string_convert_ext's requirements for converter,
+/// input and output_len.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_string_convert(
-    descriptor: *mut libc::c_void,
-    kind: libc::c_int,
-    strict: *const bool,
+pub unsafe extern "C" fn string_convert(
+    converter: *const NativeConverter,
     input: *const libc::c_char,
-    len: usize,
+    output_len: *mut usize,
+) -> *mut libc::c_char {
+    // SAFETY: Both entry points have the same requirements for these arguments.
+    unsafe { string_convert_ext(converter, input, output_len, std::ptr::null_mut()) }
+}
+
+/// Converts a string and optionally reports the unconverted input tail.
+/// Success returns a native allocation for xfree(). Failure returns null and
+/// leaves the length slots unchanged.
+///
+/// # Safety
+/// A null output_len requires a readable, immutable NUL-terminated input.
+/// Otherwise input must be readable and immutable for the initial *output_len
+/// bytes in one allocation, with length <= isize::MAX. A zero counted length
+/// requires no readable input or converter. With nonempty input, converter
+/// must have an initialized kind. Conversions to Latin or through iconv require an
+/// initialized strict flag and stable display settings on the editor thread.
+/// For iconv, the descriptor and input must meet iconv::convert_string's
+/// requirements. Non-null length slots must be aligned, writable, and
+/// disjoint from input and converter. They may alias each other.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn string_convert_ext(
+    converter: *const NativeConverter,
+    input: *const libc::c_char,
     output_len: *mut usize,
     unconverted_len: *mut usize,
 ) -> *mut libc::c_char {
+    let len = if output_len.is_null() {
+        // SAFETY: Without a length slot, the caller supplies a readable C string.
+        unsafe { CStr::from_ptr(input) }.count_bytes()
+    } else {
+        // SAFETY: The slot contains the input length on entry.
+        unsafe { output_len.read() }
+    };
+    if len == 0 {
+        return copy_native_string(&[]);
+    }
+
     let finish = |bytes: &[u8], unconverted| {
         let result = copy_native_string(bytes);
         if let Some(remaining) = unconverted {
@@ -524,21 +617,23 @@ pub unsafe extern "C" fn rustvim_string_convert(
         }
         result
     };
-    let (encoding, to_utf8) = match kind {
-        CONV_TO_UTF8 => (LatinEncoding::Latin1, true),
-        CONV_9_TO_UTF8 => (LatinEncoding::Latin9, true),
-        CONV_TO_LATIN1 => (LatinEncoding::Latin1, false),
-        CONV_TO_LATIN9 => (LatinEncoding::Latin9, false),
+    let report_unconverted = !unconverted_len.is_null();
+    // SAFETY: For nonempty input the caller supplies an initialized kind.
+    let latin = match unsafe { (*converter).kind } {
+        CONV_TO_UTF8 => LatinConverter::ToUtf8(LatinEncoding::Latin1),
+        CONV_9_TO_UTF8 => LatinConverter::ToUtf8(LatinEncoding::Latin9),
+        CONV_TO_LATIN1 => LatinConverter::FromUtf8(LatinEncoding::Latin1),
+        CONV_TO_LATIN9 => LatinConverter::FromUtf8(LatinEncoding::Latin9),
         CONV_ICONV => {
-            // SAFETY: The caller supplies the configured descriptor, readable
-            // input and strict flag, and stable native display options.
+            // SAFETY: The caller supplies a live descriptor, readable input
+            // and strict flag, and stable native display options.
             let result = unsafe {
                 iconv::convert_string(
-                    descriptor,
+                    (*converter).descriptor,
                     input,
                     len,
-                    strict.read(),
-                    !unconverted_len.is_null(),
+                    (*converter).strict,
+                    report_unconverted,
                 )
             };
             return result.map_or_else(std::ptr::null_mut, |result| {
@@ -550,32 +645,16 @@ pub unsafe extern "C" fn rustvim_string_convert(
 
     // SAFETY: The caller supplies the immutable counted byte range.
     let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
-    let conversion = if to_utf8 {
-        let bytes = if input.is_ascii() {
-            Cow::Borrowed(input)
-        } else {
-            let text = match encoding {
-                LatinEncoding::Latin1 => from_latin1(input),
-                LatinEncoding::Latin9 => from_latin9(input),
-            };
-            Cow::Owned(text.into_bytes())
-        };
-        latin::LatinConversion {
-            bytes,
-            unconverted: None,
-        }
-    } else {
-        // SAFETY: The caller provides the strictness flag for conversion to Latin.
-        let strict = unsafe { strict.read() };
-        let report_unconverted = !unconverted_len.is_null();
-        let Ok(conversion) = latin::encode(encoding, input, strict, report_unconverted, |value| {
+    // SAFETY: Only the Latin encoding path requires an initialized strict flag.
+    let strict = matches!(latin, LatinConverter::FromUtf8(_)) && unsafe { (*converter).strict };
+    latin
+        .convert(input, strict, report_unconverted, |value| {
             super::character_cells(value, width_options())
-        }) else {
-            return std::ptr::null_mut();
-        };
-        conversion
-    };
-    finish(&conversion.bytes, conversion.unconverted)
+        })
+        .map_or_else(
+            |_| std::ptr::null_mut(),
+            |result| finish(&result.bytes, result.unconverted),
+        )
 }
 
 /// Sorts native width ranges and installs an owned Rust table.
@@ -1146,10 +1225,20 @@ pub unsafe extern "C" fn mb_string2cells_len(
 /// Checks native encoding, case, word classification, and display entry points.
 #[cfg(test)]
 mod tests {
+    use std::mem::MaybeUninit;
+    use std::ptr::null;
+
     use super::CONV_9_TO_UTF8;
+    use super::CONV_ICONV;
+    use super::CONV_NONE;
     use super::CONV_TO_LATIN1;
+    use super::CONV_TO_UTF8;
     use super::NativeCharInfo;
+    use super::NativeConverter;
     use super::NativeStrCharInfo;
+    use super::convert_setup;
+    use super::convert_setup_ext;
+    use super::iconv;
     use super::mb_get_class_tab;
     use super::mb_string2cells;
     use super::mb_string2cells_len;
@@ -1158,9 +1247,8 @@ mod tests {
     use super::ptr2cells;
     use super::remove_bom;
     use super::rustvim_bom_size;
-    use super::rustvim_conversion_plan;
     use super::rustvim_extract_locale_codeset;
-    use super::rustvim_string_convert;
+    use super::string_convert_ext;
     use super::utf_allow_break;
     use super::utf_allow_break_after;
     use super::utf_allow_break_before;
@@ -1175,39 +1263,87 @@ mod tests {
 
     /// Built-in Latin converters retain their native tags and expansion factors.
     #[test]
-    fn conversion_plan_preserves_latin_expansion_factors() {
+    fn conversion_setup_preserves_latin_expansion_factors() {
         for (from, to, kind, factor) in [
             (c"latin1", c"utf-8", 1, 2),
             (c"iso-8859-15", c"utf-8", 2, 3),
             (c"utf-8", c"latin1", 3, 1),
             (c"utf-8", c"iso-8859-15", 4, 1),
         ] {
-            // SAFETY: Each input is a readable NUL-terminated literal.
-            let plan = unsafe { rustvim_conversion_plan(from.as_ptr(), false, to.as_ptr(), false) };
-            assert_eq!(plan.kind, kind, "{from:?} to {to:?}");
-            assert_eq!(plan.factor, factor, "{from:?} to {to:?}");
+            let mut converter = MaybeUninit::<NativeConverter>::uninit();
+            let ptr = converter.as_mut_ptr();
+            // SAFETY: Initialize only the kind as C callers do. Setup initializes
+            // the entire converter, and both names are NUL-terminated literals.
+            let (status, converter) = unsafe {
+                (*ptr).kind = CONV_NONE;
+                let status = convert_setup(ptr, from.as_ptr(), to.as_ptr());
+                (status, converter.assume_init())
+            };
+            assert_eq!(status, 1);
+            assert_eq!(converter.kind, kind, "{from:?} to {to:?}");
+            assert_eq!(converter.factor, factor, "{from:?} to {to:?}");
         }
     }
 
-    /// Wide encoding options independently affect the names passed to iconv.
+    /// Wide encoding flags independently control source and destination handling.
     #[test]
-    fn conversion_plan_honors_wide_encoding_options() {
-        for (from_as_utf8, to_as_utf8) in
-            [(false, false), (true, false), (false, true), (true, true)]
-        {
-            // SAFETY: Both inputs are readable NUL-terminated literals.
-            let plan = unsafe {
-                rustvim_conversion_plan(
-                    c"utf-16le".as_ptr(),
+    fn conversion_setup_honors_wide_encoding_options() {
+        let mut converter = NativeConverter::NONE;
+        for (from, to, from_as_utf8, to_as_utf8, kind) in [
+            (c"utf-16le", c"latin1", false, true, CONV_ICONV),
+            (c"utf-16le", c"latin1", true, false, CONV_TO_LATIN1),
+            (c"latin1", c"utf-16le", true, false, CONV_ICONV),
+            (c"latin1", c"utf-16le", false, true, CONV_TO_UTF8),
+        ] {
+            // SAFETY: Setup receives exclusive converter storage and valid names.
+            let status = unsafe {
+                convert_setup_ext(
+                    &mut converter,
+                    from.as_ptr(),
                     from_as_utf8,
-                    c"ucs-4".as_ptr(),
+                    to.as_ptr(),
                     to_as_utf8,
                 )
             };
-            assert_eq!(plan.kind, 5);
-            assert_eq!(plan.factor, 4);
-            assert_eq!(plan.from_is_utf8, from_as_utf8);
-            assert_eq!(plan.to_is_utf8, to_as_utf8);
+            assert_eq!(status, 1);
+            assert_eq!(converter.kind, kind);
+        }
+    }
+
+    /// A failed reconfiguration resets an active converter and its strictness.
+    #[test]
+    fn conversion_setup_resets_active_iconv_on_failure() {
+        let mut converter = NativeConverter::NONE;
+        // SAFETY: The converter is exclusive, and non-null names are C literals.
+        unsafe {
+            assert_eq!(
+                convert_setup_ext(
+                    &mut converter,
+                    c"utf-8".as_ptr(),
+                    false,
+                    c"utf-16le".as_ptr(),
+                    false,
+                ),
+                1
+            );
+            assert_eq!(converter.kind, CONV_ICONV);
+            converter.strict = true;
+
+            assert_eq!(
+                convert_setup(
+                    &mut converter,
+                    c"utf-8".as_ptr(),
+                    c"rustvim-unknown-encoding".as_ptr(),
+                ),
+                0
+            );
+            assert_eq!(converter.kind, CONV_NONE);
+            assert_eq!(converter.factor, 1);
+            assert_eq!(converter.descriptor, iconv::OPEN_FAILED);
+            assert!(!converter.strict);
+
+            assert_eq!(convert_setup(&mut converter, null(), null()), 1);
+            assert!(converter.descriptor.is_null());
         }
     }
 
@@ -1234,17 +1370,19 @@ mod tests {
             (CONV_TO_LATIN1, b"A\xe2(", false, Some(b"A".as_slice()), 2),
             (CONV_TO_LATIN1, "界".as_bytes(), true, None, 99),
         ] {
+            let converter = NativeConverter {
+                kind,
+                strict,
+                ..NativeConverter::NONE
+            };
             let mut output_len = input.len();
             let mut unconverted = 99;
             // SAFETY: All inputs and length slots are valid. The built-in paths
             // use no iconv descriptor or native display width for these cases.
             let result = unsafe {
-                rustvim_string_convert(
-                    std::ptr::null_mut(),
-                    kind,
-                    &strict,
+                string_convert_ext(
+                    &converter,
                     input.as_ptr().cast(),
-                    input.len(),
                     &mut output_len,
                     &mut unconverted,
                 )
@@ -1263,6 +1401,19 @@ mod tests {
             // SAFETY: The allocation is no longer borrowed and this test owns it.
             unsafe { xfree(result.cast()) };
         }
+
+        let mut output_len = 0;
+        let mut unconverted = 99;
+        // SAFETY: Zero counted length requires only the writable length slots.
+        let empty =
+            unsafe { string_convert_ext(null(), null(), &mut output_len, &mut unconverted) };
+        assert!(!empty.is_null());
+        // SAFETY: The test owns the returned NUL-terminated empty string.
+        unsafe {
+            assert_eq!(empty.read(), 0);
+            xfree(empty.cast());
+        }
+        assert_eq!((output_len, unconverted), (0, 99));
     }
 
     /// The C boundary preserves signed values and values outside the scalar range.

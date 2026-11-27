@@ -24,8 +24,6 @@
 
 #include <assert.h>
 #include <ctype.h>
-#include <errno.h>
-#include <iconv.h>
 #include <limits.h>
 #include <locale.h>
 #include <stdbool.h>
@@ -50,7 +48,6 @@
 #include "nvim/gettext_defs.h"
 #include "nvim/globals.h"
 #include "nvim/grid.h"
-#include "nvim/iconv_defs.h"
 #include "nvim/input.h"
 #include "nvim/keycodes.h"
 #include "nvim/macros_defs.h"
@@ -632,78 +629,6 @@ void f_iconv(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
   convert_setup(&vimconv, NULL, NULL);
   xfree(from);
   xfree(to);
-}
-
-/// Setup "vcp" for conversion from "from" to "to".
-/// The names must have been made canonical with enc_canonize().
-/// vcp->vc_type must have been initialized to CONV_NONE.
-/// Note: cannot be used for conversion from/to ucs-2 and ucs-4 (will use utf-8
-/// instead).
-/// Afterwards invoke with "from" and "to" equal to NULL to cleanup.
-///
-/// @return  FAIL when conversion is not supported, OK otherwise.
-int convert_setup(vimconv_T *vcp, char *from, char *to)
-  FUNC_ATTR_NONNULL_ARG(1)
-{
-  return convert_setup_ext(vcp, from, true, to, true);
-}
-
-/// As convert_setup(), but only when from_unicode_is_utf8 is true will all
-/// "from" unicode charsets be considered utf-8.  Same for "to".
-int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is_utf8, char *to,
-                      bool to_unicode_is_utf8)
-  FUNC_ATTR_NONNULL_ARG(1)
-{
-  // Reset to no conversion.
-  if (vcp->vc_type == CONV_ICONV && vcp->vc_fd != (iconv_t)-1) {
-    rustvim_iconv_close(vcp->vc_fd);
-  }
-  *vcp = (vimconv_T)MBYTE_NONE_CONV;
-
-  // No conversion when one of the names is empty or they are equal.
-  if (from == NULL || *from == NUL || to == NULL || *to == NUL
-      || strcmp(from, to) == 0) {
-    return OK;
-  }
-
-  const ConversionPlan plan = rustvim_conversion_plan(from, from_unicode_is_utf8, to,
-                                                      to_unicode_is_utf8);
-  if (plan.kind == CONV_ICONV) {
-    vcp->vc_fd = (iconv_t)my_iconv_open(plan.to_is_utf8 ? "utf-8" : to,
-                                        plan.from_is_utf8 ? "utf-8" : from);
-    if (vcp->vc_fd == (iconv_t)-1) {
-      return FAIL;
-    }
-  }
-  vcp->vc_type = plan.kind;
-  vcp->vc_factor = plan.factor;
-
-  return OK;
-}
-
-/// Convert text "ptr[*lenp]" according to "vcp".
-/// Returns the result in allocated memory and sets "*lenp".
-/// When "lenp" is NULL, use NUL terminated strings.
-/// Illegal chars are often changed to "?", unless vcp->vc_fail is set.
-/// When something goes wrong, NULL is returned and "*lenp" is unchanged.
-char *string_convert(const vimconv_T *const vcp, char *ptr, size_t *lenp)
-{
-  return string_convert_ext(vcp, ptr, lenp, NULL);
-}
-
-// Like string_convert(), but when "unconvlenp" is not NULL and there are is
-// an incomplete sequence at the end it is not converted and "*unconvlenp" is
-// set to the number of remaining bytes.
-char *string_convert_ext(const vimconv_T *const vcp, char *ptr, size_t *lenp, size_t *unconvlenp)
-{
-  const size_t len = lenp == NULL ? strlen(ptr) : *lenp;
-  if (len == 0) {
-    return xstrdup("");
-  }
-
-  const iconv_t descriptor = vcp->vc_type == CONV_ICONV ? vcp->vc_fd : NULL;
-  return rustvim_string_convert(descriptor, vcp->vc_type, &vcp->vc_fail,
-                                ptr, len, lenp, unconvlenp);
 }
 
 void cellwidths_report_overlap(varnumber_T start)

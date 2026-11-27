@@ -124,18 +124,20 @@ bool rustvim_extract_locale_codeset(const char *locale, char *output, size_t cap
   REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 /// Returns a borrowed encoding name for completion, or NULL after the last entry.
 DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
-/// Converter and expansion factor for two different, nonempty encoding names.
-typedef struct {
-  int kind;           ///< CONV_* value to install once setup succeeds.
-  int factor;         ///< Maximal expansion factor.
-  bool from_is_utf8;  ///< Pass "utf-8" as the source name when opening iconv.
-  bool to_is_utf8;    ///< Pass "utf-8" as the destination name when opening iconv.
-} ConversionPlan;
 
-/// Selects a built-in converter or iconv for two canonical encoding names.
-ConversionPlan rustvim_conversion_plan(const char *from, bool from_unicode_is_utf8,
-                                       const char *to, bool to_unicode_is_utf8)
-  REAL_FATTR_NONNULL_ALL REAL_FATTR_PURE;
+/// Sets up conversion between canonical encoding names, using UTF-8 for wide encodings.
+/// Initialize vc_type to CONV_NONE before first use. Pass NULL names to release the converter.
+/// Returns FAIL for an unsupported conversion, leaving vcp reset.
+DLLEXPORT int convert_setup(vimconv_T *vcp, char *from, char *to) REAL_FATTR_NONNULL_ARG(1);
+/// Sets up conversion with independent wide-encoding handling for each name.
+DLLEXPORT int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is_utf8, char *to,
+                               bool to_unicode_is_utf8)
+  REAL_FATTR_NONNULL_ARG(1);
+/// Converts *lenp bytes, or a NUL-terminated string when lenp is NULL.
+/// The caller frees the result with xfree(). Failure returns NULL and leaves lenp unchanged.
+DLLEXPORT char *string_convert(const vimconv_T *vcp, char *ptr, size_t *lenp);
+/// Also reports an incomplete input tail when unconvlenp is supplied.
+DLLEXPORT char *string_convert_ext(const vimconv_T *vcp, char *ptr, size_t *lenp, size_t *unconvlenp);
 
 /// Opens a converter after removing any Vim-specific encoding prefix.
 DLLEXPORT void *my_iconv_open(char *to, char *from) REAL_FATTR_NONNULL_ALL;
@@ -144,11 +146,6 @@ size_t rustvim_iconv(iconv_t descriptor, const char **input, size_t *input_left,
                      char **output, size_t *output_left);
 /// Releases a converter opened by my_iconv_open().
 int rustvim_iconv_close(iconv_t descriptor);
-
-/// Runs the configured converter on nonempty counted input.
-char *rustvim_string_convert(iconv_t descriptor, int kind, const bool *strict,
-                             const char *input, size_t len, size_t *output_len,
-                             size_t *unconverted_len);
 
 /// Returns true when punctuation suppresses the space inserted by a line join.
 DLLEXPORT bool utf_eat_space(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;

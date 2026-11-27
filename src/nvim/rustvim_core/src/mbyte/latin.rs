@@ -1,4 +1,4 @@
-//! Neovim's conversion policy for counted Latin-1 and Latin-9 output.
+//! Neovim's conversion policy for counted Latin-1 and Latin-9 strings.
 
 #![forbid(unsafe_code)]
 
@@ -9,6 +9,52 @@ use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
 use rustvim_unicode::latin::LatinEncoding;
+use rustvim_unicode::latin::from_latin1;
+use rustvim_unicode::latin::from_latin9;
+
+/// Built-in conversion between Latin-1 or Latin-9 and UTF-8.
+pub(super) enum Converter {
+    /// Decode a Latin encoding into UTF-8.
+    ToUtf8(LatinEncoding),
+    /// Encode UTF-8 into a Latin encoding.
+    FromUtf8(LatinEncoding),
+}
+
+impl Converter {
+    /// Converts a counted string, borrowing the input when it is ASCII.
+    ///
+    /// Strictness and incomplete-tail reporting apply when encoding into Latin.
+    ///
+    /// # Errors
+    /// Returns an error when the Latin encoder rejects an input sequence or
+    /// cannot represent a value in strict mode.
+    pub(super) fn convert<'a>(
+        self,
+        input: &'a [u8],
+        strict: bool,
+        report_unconverted: bool,
+        cells: impl FnMut(u32) -> usize,
+    ) -> Result<LatinConversion<'a>, LatinEncodeError> {
+        match self {
+            Self::ToUtf8(encoding) => {
+                let bytes = if input.is_ascii() {
+                    Cow::Borrowed(input)
+                } else {
+                    let text = match encoding {
+                        LatinEncoding::Latin1 => from_latin1(input),
+                        LatinEncoding::Latin9 => from_latin9(input),
+                    };
+                    Cow::Owned(text.into_bytes())
+                };
+                Ok(LatinConversion {
+                    bytes,
+                    unconverted: None,
+                })
+            }
+            Self::FromUtf8(encoding) => encode(encoding, input, strict, report_unconverted, cells),
+        }
+    }
+}
 
 /// A counted conversion result, including any tail reported to the caller.
 #[derive(Debug, Eq, PartialEq)]
@@ -43,7 +89,7 @@ pub(super) enum LatinEncodeError {
 ///
 /// Returns an error for an illegal leading byte or an unrepresentable value
 /// in strict mode.
-pub(super) fn encode<'a>(
+fn encode<'a>(
     encoding: LatinEncoding,
     input: &'a [u8],
     strict: bool,
@@ -125,9 +171,8 @@ pub(super) fn encode<'a>(
 mod tests {
     use rustvim_unicode::decoding::DecodeError;
     use rustvim_unicode::latin::LatinEncoding;
-    use rustvim_unicode::latin::from_latin1;
-    use rustvim_unicode::latin::from_latin9;
 
+    use super::Converter;
     use super::LatinEncodeError;
     use super::encode;
 
@@ -135,14 +180,15 @@ mod tests {
     #[test]
     fn both_latin_encodings_round_trip_every_byte() {
         let bytes: Vec<u8> = (0..=u8::MAX).collect();
-        for (encoding, text) in [
-            (LatinEncoding::Latin1, from_latin1(&bytes)),
-            (LatinEncoding::Latin9, from_latin9(&bytes)),
-        ] {
-            let converted = encode(encoding, text.as_bytes(), true, false, |_| {
-                panic!("unexpected replacement")
-            })
-            .unwrap();
+        for encoding in [LatinEncoding::Latin1, LatinEncoding::Latin9] {
+            let text = Converter::ToUtf8(encoding)
+                .convert(&bytes, false, false, |_| panic!("unexpected replacement"))
+                .unwrap();
+            let converted = Converter::FromUtf8(encoding)
+                .convert(&text.bytes, true, false, |_| {
+                    panic!("unexpected replacement")
+                })
+                .unwrap();
             assert_eq!(converted.bytes.as_ref(), bytes.as_slice());
             assert_eq!(converted.unconverted, None);
         }

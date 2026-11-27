@@ -23,6 +23,7 @@ use rustvim_unicode::words::WordClass;
 
 pub(crate) use self::clusters::ClusterInfo;
 use self::encoding_names::EncodingKind;
+use self::latin::Converter as LatinConverter;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;
 use crate::context::registered_context;
@@ -45,19 +46,19 @@ fn bom_size_for_wide_prefix(name: &str) -> u8 {
 }
 
 impl EncodingKind {
-    /// Resolves whether this encoding is used as UTF-8 for a conversion.
-    fn uses_utf8(self, wide_as_utf8: bool) -> bool {
+    /// Resolves the effective encoding for the caller's wide-encoding policy.
+    fn for_conversion(self, wide_as_utf8: bool) -> Self {
+        if !wide_as_utf8 {
+            return self;
+        }
         match self {
-            Self::Utf8 => true,
             Self::Ucs2Be
             | Self::Ucs2Le
             | Self::Utf16Be
             | Self::Utf16Le
             | Self::Ucs4Be
-            | Self::Ucs4Le => wide_as_utf8,
-            Self::SingleByte | Self::DoubleByte | Self::Latin1 | Self::Latin9 | Self::MacRoman => {
-                false
-            }
+            | Self::Ucs4Le => Self::Utf8,
+            encoding => encoding,
         }
     }
 
@@ -74,16 +75,14 @@ impl EncodingKind {
 
 /// Converter for two different, nonempty canonical encoding names.
 enum Conversion {
-    /// Decode a Latin encoding into UTF-8.
-    ToUtf8(LatinEncoding),
-    /// Encode UTF-8 into a Latin encoding.
-    FromUtf8(LatinEncoding),
-    /// Open an iconv descriptor using the effective source and destination names.
+    /// Use the built-in Latin converter.
+    Latin(LatinConverter),
+    /// Open an iconv descriptor using the effective encodings.
     Iconv {
-        /// Use UTF-8 as the source name.
-        from_is_utf8: bool,
-        /// Use UTF-8 as the destination name.
-        to_is_utf8: bool,
+        /// Effective source class, if recognized by Neovim.
+        source: Option<EncodingKind>,
+        /// Effective destination class, if recognized by Neovim.
+        destination: Option<EncodingKind>,
     },
 }
 
@@ -94,20 +93,28 @@ fn select_conversion(
     to: Option<EncodingKind>,
     to_unicode_is_utf8: bool,
 ) -> Conversion {
-    let from_is_utf8 = from.is_some_and(|kind| kind.uses_utf8(from_unicode_is_utf8));
-    let to_is_utf8 = to.is_some_and(|kind| kind.uses_utf8(to_unicode_is_utf8));
-    match (from, to) {
-        (Some(EncodingKind::Latin1), _) if to_is_utf8 => Conversion::ToUtf8(LatinEncoding::Latin1),
-        (Some(EncodingKind::Latin9), _) if to_is_utf8 => Conversion::ToUtf8(LatinEncoding::Latin9),
-        (_, Some(EncodingKind::Latin1)) if from_is_utf8 => {
-            Conversion::FromUtf8(LatinEncoding::Latin1)
+    use EncodingKind::Latin1;
+    use EncodingKind::Latin9;
+    use EncodingKind::Utf8;
+
+    let source = from.map(|kind| kind.for_conversion(from_unicode_is_utf8));
+    let destination = to.map(|kind| kind.for_conversion(to_unicode_is_utf8));
+    match (source, destination) {
+        (Some(Latin1), Some(Utf8)) => {
+            Conversion::Latin(LatinConverter::ToUtf8(LatinEncoding::Latin1))
         }
-        (_, Some(EncodingKind::Latin9)) if from_is_utf8 => {
-            Conversion::FromUtf8(LatinEncoding::Latin9)
+        (Some(Latin9), Some(Utf8)) => {
+            Conversion::Latin(LatinConverter::ToUtf8(LatinEncoding::Latin9))
+        }
+        (Some(Utf8), Some(Latin1)) => {
+            Conversion::Latin(LatinConverter::FromUtf8(LatinEncoding::Latin1))
+        }
+        (Some(Utf8), Some(Latin9)) => {
+            Conversion::Latin(LatinConverter::FromUtf8(LatinEncoding::Latin9))
         }
         _ => Conversion::Iconv {
-            from_is_utf8,
-            to_is_utf8,
+            source,
+            destination,
         },
     }
 }
@@ -177,6 +184,8 @@ mod tests {
 
     use rustvim_unicode::decoding::DecodeError;
 
+    use super::Conversion;
+    use super::EncodingKind;
     use super::WordClass::*;
     use super::bom_size_for_encoding;
     use super::ffi::codepoints::mb_cptr2char_adv;
@@ -196,6 +205,25 @@ mod tests {
     use super::ffi::utf_printable;
     use super::printability;
     use super::word_class_for_codepoint;
+
+    /// Iconv receives each effective class after applying the wide-encoding policy.
+    #[test]
+    fn iconv_selection_resolves_wide_encodings_independently() {
+        let Conversion::Iconv {
+            source,
+            destination,
+        } = super::select_conversion(
+            Some(EncodingKind::Utf16Le),
+            true,
+            Some(EncodingKind::Utf16Be),
+            false,
+        )
+        else {
+            panic!("a conversion between Unicode encodings uses iconv");
+        };
+        assert_eq!(source, Some(EncodingKind::Utf8));
+        assert_eq!(destination, Some(EncodingKind::Utf16Be));
+    }
 
     /// Buffer accounting follows the default and the native encoding prefixes.
     #[test]
