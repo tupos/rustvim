@@ -71,6 +71,8 @@ DLLEXPORT int utfc_ptr2len(const char *p)
 /// Measures at most size bytes; a nonpositive size returns zero without reading p.
 DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
+/// Shows the bytes of the cluster under the cursor for g8.
+DLLEXPORT void show_utf8(void);
 
 /// Temporary C representation of a validated setcellwidths() entry.
 typedef struct {

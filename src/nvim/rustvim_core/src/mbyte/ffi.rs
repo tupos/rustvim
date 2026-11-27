@@ -54,6 +54,22 @@ unsafe extern "C" {
     /// Width of an ASCII control's escape under the current display option.
     static mut dy_escape_width: libc::c_int;
 
+    /// Returns the live buffer bytes at the current cursor position.
+    ///
+    /// # Safety
+    /// The caller must be on the editor thread with a valid current cursor.
+    fn get_cursor_pos_ptr() -> *const libc::c_char;
+    /// Returns the remaining byte count before the line terminator.
+    ///
+    /// # Safety
+    /// The caller must be on the editor thread with a valid current cursor.
+    fn get_cursor_pos_len() -> libc::c_int;
+    /// Displays a NUL-terminated message without retaining the pointer.
+    ///
+    /// # Safety
+    /// The caller must be on the editor thread. Text must be readable through its NUL.
+    fn msg(text: *const libc::c_char, hl_id: libc::c_int) -> bool;
+
     /// Copies bytes into a NUL-terminated native allocation freed by xfree().
     ///
     /// # Safety
@@ -84,6 +100,28 @@ fn copy_native_string(bytes: &[u8]) -> *mut libc::c_char {
     };
     // SAFETY: The source is readable for the entire copy, including empty names.
     unsafe { xmemdupz(source, bytes.len()).cast() }
+}
+
+/// Displays the original bytes of the cluster at the cursor for g8.
+///
+/// # Safety
+/// Call on the editor thread with a valid cursor within the current buffer
+/// line or at its terminating NUL. The line and display options must stay
+/// stable while the message is formatted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn show_utf8() {
+    // SAFETY: The cursor and counted suffix refer to one live buffer line.
+    // Include its NUL so a truncated sequence has the native decoder's lookahead.
+    let input = unsafe {
+        let len = usize::try_from(get_cursor_pos_len()).expect("cursor stays within its line");
+        std::slice::from_raw_parts(get_cursor_pos_ptr().cast(), len + 1)
+    };
+    // SAFETY: The editor thread has exclusive access to these options.
+    let arabic_ligatures = unsafe { p_arshape != 0 && p_tbidi == 0 };
+    let buffer = super::format_utf8_under_cursor(input, arabic_ligatures);
+    let message = CStr::from_bytes_until_nul(&buffer).expect("the byte display is NUL-terminated");
+    // SAFETY: The message is owned through the call and the line is no longer borrowed.
+    unsafe { msg(message.as_ptr(), 0) };
 }
 
 /// C ABI of one temporary CellWidthRange from mbyte.h.

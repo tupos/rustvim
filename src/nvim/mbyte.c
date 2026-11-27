@@ -22,13 +22,11 @@
 /// Vim scripts may contain an ":scriptencoding" command. This has an effect
 /// for some commands, like ":menutrans".
 
-#include <assert.h>
 #include <ctype.h>
 #include <limits.h>
 #include <locale.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <uv.h>
@@ -346,43 +344,6 @@ int mb_stricmp(const char *s1, const char *s2)
   FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL FUNC_ATTR_WARN_UNUSED_RESULT
 {
   return mb_strnicmp(s1, s2, MAXCOL);
-}
-
-// "g8": show bytes of the UTF-8 char under the cursor.  Doesn't matter what
-// 'encoding' has been set to.
-void show_utf8(void)
-{
-  // Get the byte length of the char under the cursor, including composing
-  // characters.
-  char *line = get_cursor_pos_ptr();
-  int len = utfc_ptr2len(line);
-  if (len == 0) {
-    msg("NUL", 0);
-    return;
-  }
-
-  size_t rlen = 0;
-  int clen = 0;
-  for (int i = 0; i < len; i++) {
-    if (clen == 0) {
-      // start of (composing) character, get its length
-      if (i > 0) {
-        STRCPY(IObuff + rlen, "+ ");
-        rlen += 2;
-      }
-      clen = utf_ptr2len(line + i);
-    }
-    assert(IOSIZE > rlen);
-    snprintf(IObuff + rlen, IOSIZE - rlen, "%02x ",
-             (line[i] == NL) ? NUL : (uint8_t)line[i]);  // NUL is stored as NL
-    clen--;
-    rlen += strlen(IObuff + rlen);
-    if (rlen > IOSIZE - 20) {
-      break;
-    }
-  }
-
-  msg(IObuff, 0);
 }
 
 /// Copy a character, advancing the pointers

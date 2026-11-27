@@ -14,7 +14,9 @@ mod punctuation;
 pub(crate) mod width;
 
 use std::ffi::CStr;
+use std::io::Write as _;
 
+use rustvim_unicode::decoding::decode;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
 use rustvim_unicode::latin::LatinEncoding;
@@ -178,6 +180,46 @@ pub(crate) fn first_cluster(text: &[u8]) -> Option<ClusterInfo> {
     clusters::first_cluster(text, options, ffi::codepoint_properties)
 }
 
+/// The historical g8 cutoff was IOSIZE - 20 (1025 - 20).
+const G8_MESSAGE_CUTOFF: usize = 1005;
+/// Room for the last separator, hex byte, and terminator after the cutoff.
+const G8_MESSAGE_CAPACITY: usize = G8_MESSAGE_CUTOFF + b"+ 00 \0".len();
+
+/// Formats the first cluster for g8 into a NUL-terminated stack buffer.
+/// Invalid sequences occupy one byte, and the line buffer's newline byte
+/// represents a stored NUL.
+fn format_utf8_under_cursor(input: &[u8], arabic_ligatures: bool) -> [u8; G8_MESSAGE_CAPACITY] {
+    let mut message = [0; G8_MESSAGE_CAPACITY];
+    let mut output = message.as_mut_slice();
+    let len = graphemes::cluster_len(input, arabic_ligatures).unwrap_or(1);
+    if len == 0 {
+        output
+            .write_all(b"NUL")
+            .expect("NUL fits the message buffer");
+        return message;
+    }
+
+    let mut cluster = &input[..len];
+    while !cluster.is_empty() {
+        let width = decode(cluster).map_or(1, |decoded| decoded.len);
+        let (sequence, remaining) = cluster.split_at(width);
+        if output.len() != G8_MESSAGE_CAPACITY {
+            output
+                .write_all(b"+ ")
+                .expect("separator fits the message buffer");
+        }
+        for &byte in sequence {
+            let value = if byte == b'\n' { 0 } else { byte };
+            write!(output, "{value:02x} ").expect("hex byte fits the message buffer");
+            if G8_MESSAGE_CAPACITY - output.len() > G8_MESSAGE_CUTOFF {
+                return message;
+            }
+        }
+        cluster = remaining;
+    }
+    message
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::c_int;
@@ -203,6 +245,7 @@ mod tests {
     use super::ffi::graphemes::utf_iscomposing;
     use super::ffi::graphemes::utf_last_composing_char;
     use super::ffi::utf_printable;
+    use super::format_utf8_under_cursor;
     use super::printability;
     use super::word_class_for_codepoint;
 
@@ -223,6 +266,35 @@ mod tests {
         };
         assert_eq!(source, Some(EncodingKind::Utf8));
         assert_eq!(destination, Some(EncodingKind::Utf16Be));
+    }
+
+    /// g8 preserves native byte groups, including an invalid byte after a Prepend.
+    #[test]
+    fn byte_display_preserves_native_grouping() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"", b"NUL\0"),
+            (b"\0", b"NUL\0"),
+            (b"\n", b"00 \0"),
+            ("öx".as_bytes(), b"c3 b6 \0"),
+            ("a\u{302}x".as_bytes(), b"61 + cc 82 \0"),
+            (b"\xffx", b"ff \0"),
+            (b"\xd8\x80\xe2\0", b"d8 80 + e2 \0"),
+        ];
+        for &(input, expected) in cases {
+            let message = format_utf8_under_cursor(input, false);
+            assert_eq!(&message[..expected.len()], expected);
+        }
+        let arabic = format_utf8_under_cursor("لا".as_bytes(), true);
+        assert!(arabic.starts_with(b"d9 84 + d8 a7 \0"));
+    }
+
+    /// The legacy cutoff may leave the last composing sequence partly formatted.
+    #[test]
+    fn byte_display_stops_after_crossing_the_native_cutoff() {
+        let input = format!("a{}", "\u{302}".repeat(130));
+        let expected = format!("61 {}+ cc \0", "+ cc 82 ".repeat(125));
+        let message = format_utf8_under_cursor(input.as_bytes(), false);
+        assert_eq!(&message[..expected.len()], expected.as_bytes());
     }
 
     /// Buffer accounting follows the default and the native encoding prefixes.
