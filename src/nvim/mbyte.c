@@ -365,7 +365,7 @@ void utf_find_illegal(void)
 {
   pos_T pos = curwin->w_cursor;
   vimconv_T vimconv;
-  char *tofree = NULL;
+  char *converted = NULL;
 
   vimconv.vc_type = CONV_NONE;
   if (enc_canon_props(curbuf->b_p_fenc) & ENC_8BIT) {
@@ -377,36 +377,20 @@ void utf_find_illegal(void)
 
   curwin->w_cursor.coladd = 0;
   while (true) {
-    char *p = get_cursor_pos_ptr();
     if (vimconv.vc_type != CONV_NONE) {
-      xfree(tofree);
-      tofree = string_convert(&vimconv, p, NULL);
-      if (tofree == NULL) {
+      xfree(converted);
+      converted = string_convert(&vimconv, get_cursor_pos_ptr(), NULL);
+      if (converted == NULL) {
         break;
       }
-      p = tofree;
     }
 
-    while (*p != NUL) {
-      // Illegal means that there are not enough trail bytes (checked by
-      // utf_ptr2len()) or too many of them (overlong sequence).
-      int len = utf_ptr2len(p);
-      if ((uint8_t)(*p) >= 0x80 && (len == 1 || utf_char2len(utf_ptr2char(p)) != len)) {
-        if (vimconv.vc_type == CONV_NONE) {
-          curwin->w_cursor.col += (colnr_T)(p - get_cursor_pos_ptr());
-        } else {
-          int l;
-
-          len = (int)(p - tofree);
-          for (p = get_cursor_pos_ptr(); *p != NUL && len-- > 0; p += l) {
-            l = utf_ptr2len(p);
-            curwin->w_cursor.col += l;
-          }
-        }
-        curwin->w_set_curswant = true;
-        goto theend;
-      }
-      p += len;
+    const colnr_T len = get_cursor_pos_len();
+    const colnr_T offset = rustvim_illegal_byte_offset(get_cursor_pos_ptr(), len, converted);
+    if (offset >= 0) {
+      curwin->w_cursor.col += offset;
+      curwin->w_set_curswant = true;
+      goto theend;
     }
     if (curwin->w_cursor.lnum == curbuf->b_ml.ml_line_count) {
       break;
@@ -420,7 +404,7 @@ void utf_find_illegal(void)
   beep_flush();
 
 theend:
-  xfree(tofree);
+  xfree(converted);
   convert_setup(&vimconv, NULL, NULL);
 }
 

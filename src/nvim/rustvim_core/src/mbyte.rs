@@ -19,6 +19,7 @@ use std::io::Write as _;
 use rustvim_unicode::decoding::decode;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
+use rustvim_unicode::encoding::encoded_len;
 use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::words;
 use rustvim_unicode::words::WordClass;
@@ -220,6 +221,43 @@ fn format_utf8_under_cursor(input: &[u8], arabic_ligatures: bool) -> [u8; G8_MES
     message
 }
 
+/// Finds the first malformed or overlong sequence in the supplied line suffix.
+fn first_illegal_byte(input: &[u8]) -> Option<usize> {
+    let mut offset = 0;
+    while offset < input.len() {
+        let Ok(decoded) = decode(&input[offset..]) else {
+            return Some(offset);
+        };
+        let value = i32::try_from(decoded.value).expect("decoded values fit in 31 bits");
+        if decoded.len != encoded_len(value) {
+            return Some(offset);
+        }
+        offset += decoded.len;
+    }
+    None
+}
+
+/// Returns the buffer byte offset of the next illegal sequence for 8g8.
+/// The legacy 8-bit conversion path advances one original codepoint for
+/// each byte preceding the match in the converted text. Invalid original
+/// sequences occupy one byte, and the result stops at the end of the line.
+fn illegal_byte_offset(input: &[u8], converted: Option<&[u8]>) -> Option<usize> {
+    let offset = first_illegal_byte(converted.unwrap_or(input))?;
+    if converted.is_none() {
+        return Some(offset);
+    }
+
+    let mut remaining = input;
+    for _ in 0..offset {
+        if remaining.is_empty() {
+            break;
+        }
+        let width = decode(remaining).map_or(1, |decoded| decoded.len);
+        remaining = &remaining[width..];
+    }
+    Some(input.len() - remaining.len())
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::c_int;
@@ -246,6 +284,7 @@ mod tests {
     use super::ffi::graphemes::utf_last_composing_char;
     use super::ffi::utf_printable;
     use super::format_utf8_under_cursor;
+    use super::illegal_byte_offset;
     use super::printability;
     use super::word_class_for_codepoint;
 
@@ -295,6 +334,36 @@ mod tests {
         let expected = format!("61 {}+ cc \0", "+ cc 82 ".repeat(125));
         let message = format_utf8_under_cursor(input.as_bytes(), false);
         assert_eq!(&message[..expected.len()], expected.as_bytes());
+    }
+
+    /// The 8g8 scan rejects malformed and overlong sequences and accepts legacy widths.
+    #[test]
+    fn illegal_byte_search_preserves_native_utf8_rules() {
+        let cases: &[(&[u8], Option<usize>)] = &[
+            (b"", None),
+            ("café".as_bytes(), None),
+            (b"\xed\xa0\x80", None),             // Surrogate U+D800.
+            (b"\xf8\x88\x80\x80\x80", None),     // First five-byte value.
+            (b"\xfc\x84\x80\x80\x80\x80", None), // First six-byte value.
+            (b"a\xff", Some(1)),
+            (b"a\xe2\x82", Some(1)),
+            (b"a\xc0\x80", Some(1)),
+            (b"\xc3\xa9\xf0\x82\x82\xac", Some(2)),
+        ];
+        for &(input, expected) in cases {
+            assert_eq!(illegal_byte_offset(input, None), expected, "{input:x?}");
+        }
+    }
+
+    /// Converted offsets are counted in original codepoints, with one-byte fallback.
+    #[test]
+    fn illegal_byte_search_maps_converted_offsets_to_the_buffer() {
+        assert_eq!(
+            illegal_byte_offset("Ã©é".as_bytes(), Some(b"\xc3\xa9\xe9")),
+            Some(4)
+        );
+        assert_eq!(illegal_byte_offset(b"\xe2\x82", Some(b"a\xff")), Some(1));
+        assert_eq!(illegal_byte_offset(b"a", Some(b"abcd\xff")), Some(1));
     }
 
     /// Buffer accounting follows the default and the native encoding prefixes.

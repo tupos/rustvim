@@ -124,6 +124,32 @@ pub unsafe extern "C" fn show_utf8() {
     unsafe { msg(message.as_ptr(), 0) };
 }
 
+/// Returns the original byte offset of an illegal sequence, or -1 on no match.
+///
+/// # Safety
+/// input must be non-null and immutable for len readable bytes in one buffer
+/// allocation. len is the nonnegative byte count before the line terminator.
+/// A non-null converted must be an immutable, readable NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_illegal_byte_offset(
+    input: *const libc::c_char,
+    len: libc::c_int,
+    converted: *const libc::c_char,
+) -> libc::c_int {
+    let len = usize::try_from(len).expect("cursor line length is nonnegative");
+    // SAFETY: The caller supplies this readable buffer suffix.
+    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
+    let converted = if converted.is_null() {
+        None
+    } else {
+        // SAFETY: A non-null converted pointer supplies a readable C string.
+        Some(unsafe { CStr::from_ptr(converted) }.to_bytes())
+    };
+    super::illegal_byte_offset(input, converted).map_or(-1, |offset| {
+        libc::c_int::try_from(offset).expect("the offset is within the native line length")
+    })
+}
+
 /// C ABI of one temporary CellWidthRange from mbyte.h.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

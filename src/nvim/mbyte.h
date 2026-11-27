@@ -13,6 +13,7 @@
 #include "nvim/macros_defs.h"
 #include "nvim/mbyte_defs.h"  // IWYU pragma: keep
 #include "nvim/option_vars.h"
+#include "nvim/pos_defs.h"
 #include "nvim/types_defs.h"  // IWYU pragma: keep
 
 #define GRAPHEME_STATE_INIT 0
@@ -73,6 +74,10 @@ DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 /// Shows the bytes of the cluster under the cursor for g8.
 DLLEXPORT void show_utf8(void);
+/// Finds the illegal sequence's buffer column relative to input, or returns -1.
+/// When converted is non-NULL, find the sequence there and map it back to input.
+colnr_T rustvim_illegal_byte_offset(const char *input, colnr_T len, const char *converted)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(1);
 
 /// Temporary C representation of a validated setcellwidths() entry.
 typedef struct {
