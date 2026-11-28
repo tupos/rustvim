@@ -19,14 +19,16 @@ pub static MIN_LINE_NUM: i32 = 1;
 /// Minimum column number
 pub static MIN_COL_NUM: i32 = 1;
 
-/// position in file or buffer
+/// Position in a file or buffer, with the C layout of pos_T.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pos {
-    /// line number
-    line_num: LineNum,
-    /// column number
-    col: ColNum,
-    /// TODO ??
-    col_add: ColNum,
+    /// One-based line number.
+    pub(crate) line_num: LineNum,
+    /// Zero-based byte column.
+    pub(crate) col: ColNum,
+    /// Additional display cells for a virtual cursor position.
+    pub(crate) col_add: ColNum,
 }
 
 /// position in file or buffer, but without coladd

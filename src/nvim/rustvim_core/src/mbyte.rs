@@ -30,6 +30,7 @@ use self::latin::Converter as LatinConverter;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;
 use crate::context::registered_context;
+use crate::pos::Pos;
 
 /// Returns the BOM byte count used for a buffer's file encoding.
 /// An empty name uses the editor's internal UTF-8 encoding.
@@ -258,6 +259,51 @@ fn illegal_byte_offset(input: &[u8], converted: Option<&[u8]>) -> Option<usize> 
     Some(input.len() - remaining.len())
 }
 
+/// Adjusts the cursor after a normal command or a terminal buffer update.
+///
+/// The line excludes its terminating NUL. A position at that terminator
+/// is valid, and one farther along moves back to the final cluster. Column
+/// zero takes the native shortcut and keeps its virtual offset.
+fn adjust_cursor_columns(
+    line: &[u8],
+    mut cursor: Pos,
+    options: clusters::DisplayOptions,
+    properties: impl Fn(u32) -> clusters::CodepointProperties,
+) -> Pos {
+    if cursor.col == 0 {
+        return cursor;
+    }
+
+    let column = match usize::try_from(cursor.col) {
+        Ok(column) if column <= line.len() => column,
+        Ok(_) => line.len().saturating_sub(1),
+        Err(_) => 0,
+    };
+    let backward = graphemes::head_offset(line, column, options.arabic_ligatures).unwrap_or(0);
+    let column = column - backward;
+    cursor.col = i32::try_from(column).expect("the adjusted column fits the native position");
+
+    let tail = &line[column..];
+    if cursor.col_add == 1
+        && let Some(&first) = tail.first()
+    {
+        let value = decode(tail).map_or(u32::from(first), |decoded| decoded.value);
+        // Preserve vim_isprintc's ASCII and Latin-1 rules.
+        let printable = match value {
+            0x20..=0x7e | 0xa0..=0xff => true,
+            0x100.. => ffi::is_printable(value),
+            _ => false,
+        };
+        if printable
+            && clusters::first_cluster(tail, options, properties)
+                .is_some_and(|cluster| cluster.cells > 1)
+        {
+            cursor.col_add = 0;
+        }
+    }
+    cursor
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::c_int;
@@ -267,7 +313,10 @@ mod tests {
     use super::Conversion;
     use super::EncodingKind;
     use super::WordClass::*;
+    use super::adjust_cursor_columns;
     use super::bom_size_for_encoding;
+    use super::clusters::CodepointProperties;
+    use super::clusters::DisplayOptions;
     use super::ffi::codepoints::mb_cptr2char_adv;
     use super::ffi::codepoints::utf_isalnum;
     use super::ffi::codepoints::utf_iscomposing_legacy;
@@ -287,6 +336,7 @@ mod tests {
     use super::illegal_byte_offset;
     use super::printability;
     use super::word_class_for_codepoint;
+    use crate::pos::Pos;
 
     /// Iconv receives each effective class after applying the wide-encoding policy.
     #[test]
@@ -364,6 +414,51 @@ mod tests {
         );
         assert_eq!(illegal_byte_offset(b"\xe2\x82", Some(b"a\xff")), Some(1));
         assert_eq!(illegal_byte_offset(b"a", Some(b"abcd\xff")), Some(1));
+    }
+
+    /// Cursor correction preserves cluster starts and virtual columns.
+    #[test]
+    fn cursor_columns_follow_native_rules() {
+        let options = DisplayOptions {
+            arabic_ligatures: false,
+            emoji: true,
+            glyph_capacity: crate::grid::MAX_SCHAR_SIZE - 1,
+        };
+        let properties = |value| {
+            let cells = match value {
+                0x09 | 0x754c => 2,
+                _ => 1,
+            };
+            CodepointProperties::new(value, cells)
+        };
+        for (line, col, col_add, expected_col, expected_col_add) in [
+            ("ae\u{301}z".as_bytes(), 3, 0, 1, 0),
+            ("a界".as_bytes(), 2, 1, 1, 0),
+            ("a界".as_bytes(), 6, 1, 1, 0),
+            ("a界".as_bytes(), 4, 1, 4, 1),
+            (b"a\t", 1, 1, 1, 1),
+            ("界".as_bytes(), 0, 1, 0, 1),
+            ("界".as_bytes(), -1, 1, 0, 0),
+            (b"", 5, 1, 0, 1),
+            (b"a\xff", 1, 1, 1, 0),
+            (b"a\x80", 1, 1, 1, 1),
+        ] {
+            let cursor = Pos {
+                line_num: 3,
+                col,
+                col_add,
+            };
+            let expected = Pos {
+                col: expected_col,
+                col_add: expected_col_add,
+                ..cursor
+            };
+            assert_eq!(
+                adjust_cursor_columns(line, cursor, options, properties),
+                expected,
+                "{line:x?}, column {col}, virtual offset {col_add}"
+            );
+        }
     }
 
     /// Buffer accounting follows the default and the native encoding prefixes.

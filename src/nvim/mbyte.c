@@ -422,33 +422,13 @@ void mb_adjust_cursor(void)
 void mb_check_adjust_col(void *win_)
 {
   win_T *win = (win_T *)win_;
-  colnr_T oldcol = win->w_cursor.col;
-
-  // Column 0 is always valid.
-  if (oldcol != 0) {
-    char *p = ml_get_buf(win->w_buffer, win->w_cursor.lnum);
-    colnr_T len = (colnr_T)strlen(p);
-
-    // Empty line or invalid column?
-    if (len == 0 || oldcol < 0) {
-      win->w_cursor.col = 0;
-    } else {
-      // Cursor column too big for line?
-      if (oldcol > len) {
-        win->w_cursor.col = len - 1;
-      }
-      // Move the cursor to the head byte.
-      win->w_cursor.col -= utf_head_off(p, p + win->w_cursor.col);
-    }
-
-    // Reset `coladd` when the cursor would be on the right half of a
-    // double-wide character.
-    if (win->w_cursor.coladd == 1 && p[win->w_cursor.col] != TAB
-        && vim_isprintc(utf_ptr2char(p + win->w_cursor.col))
-        && ptr2cells(p + win->w_cursor.col) > 1) {
-      win->w_cursor.coladd = 0;
-    }
+  if (win->w_cursor.col == 0) {
+    return;
   }
+
+  const colnr_T len = ml_get_buf_len(win->w_buffer, win->w_cursor.lnum);
+  const char *line = ml_get_buf(win->w_buffer, win->w_cursor.lnum);
+  win->w_cursor = rustvim_adjust_cursor_columns(line, len, win->w_cursor);
 }
 
 /// Try to unescape a multibyte character

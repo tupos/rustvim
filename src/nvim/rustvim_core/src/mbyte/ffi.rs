@@ -39,6 +39,7 @@ use super::width::WidthOverrides;
 use super::width::WidthOverridesError;
 use super::width::WidthRange;
 use crate::context::registered_context;
+use crate::pos::Pos;
 
 #[link(name = "nvim")]
 unsafe extern "C" {
@@ -148,6 +149,29 @@ pub unsafe extern "C" fn rustvim_illegal_byte_offset(
     super::illegal_byte_offset(input, converted).map_or(-1, |offset| {
         libc::c_int::try_from(offset).expect("the offset is within the native line length")
     })
+}
+
+/// Adjusts the byte column and virtual offset in a native cursor position.
+///
+/// # Safety
+/// line must be non-null and readable for len immutable bytes in one
+/// allocation, with len the nonnegative count before the line terminator.
+/// Call on the editor thread while the display settings are stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_adjust_cursor_columns(
+    line: *const libc::c_char,
+    len: libc::c_int,
+    cursor: Pos,
+) -> Pos {
+    let len = usize::try_from(len).expect("the buffer line length is nonnegative");
+    // SAFETY: The caller supplies the exact readable line bytes.
+    let line = unsafe { std::slice::from_raw_parts(line.cast::<u8>(), len) };
+    super::adjust_cursor_columns(
+        line,
+        cursor,
+        display_options(crate::grid::MAX_SCHAR_SIZE - 1),
+        codepoint_properties,
+    )
 }
 
 /// C ABI of one temporary CellWidthRange from mbyte.h.
