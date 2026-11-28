@@ -93,21 +93,16 @@ typedef struct {
   varnumber_T width;  ///< One or two display cells.
 } CellWidthRange;
 
-/// Opaque Rust-owned previous table, consumed when an update is resolved.
-typedef struct CellWidthOverrides CellWidthOverrides;
-
 /// Returns one value's display width; ASCII and negative values occupy one cell.
 /// Unprintable non-ASCII values use four- or six-cell escapes.
 DLLEXPORT int utf_char2cells(int c) REAL_FATTR_PURE;
 /// Reports the first overlapping range found when preparing a replacement.
 DLLEXPORT void cellwidths_report_overlap(varnumber_T start);
-/// Sorts and installs the ranges, returning the previous Rust-owned table.
-/// Reports an overlap and returns NULL on failure. Pass size zero to clear.
-/// Resolve a non-NULL return value exactly once.
-DLLEXPORT CellWidthOverrides *rustvim_cellwidths_replace(const CellWidthRange *ranges, size_t size);
-/// Consumes the previous table, restoring it if rollback is true.
-DLLEXPORT void rustvim_cellwidths_resolve(CellWidthOverrides *previous, bool rollback)
-  REAL_FATTR_NONNULL_ALL;
+/// Installs the ranges if check_options accepts them. Pass size zero to clear.
+/// Reports an overlap before calling check_options. Returns false on failure.
+bool rustvim_cellwidths_update(const CellWidthRange *ranges, size_t size,
+                               bool (*check_options)(void))
+  REAL_FATTR_NONNULL_ARG(3) REAL_FATTR_WARN_UNUSED_RESULT;
 /// Writes the active sorted ranges into a Vimscript return list.
 DLLEXPORT void rustvim_cellwidths_list(typval_T *rettv) REAL_FATTR_NONNULL_ALL;
 

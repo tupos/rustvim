@@ -416,6 +416,17 @@ void cellwidths_report_overlap(varnumber_T start)
   semsg(_(e_overlapping_ranges_for_nr), (size_t)start);
 }
 
+/// Checks options against the candidate width table and reports any conflict.
+static bool check_cellwidths_options(void)
+{
+  const char *const error = check_chars_options();
+  if (error != NULL) {
+    emsg(_(error));
+    return false;
+  }
+  return true;
+}
+
 /// "setcellwidths()" function
 void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
 {
@@ -482,24 +493,12 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     item++;
   });
 
-  CellWidthOverrides *const previous = rustvim_cellwidths_replace(table, table_size);
+  const bool updated = rustvim_cellwidths_update(table, table_size, check_cellwidths_options);
   xfree(table);
-  if (previous == NULL) {
-    return;
+  if (updated) {
+    changed_window_setting_all();
+    redraw_all_later(UPD_NOT_VALID);
   }
-
-  // Validate and report errors while the replacement is active, then commit or roll back.
-  const char *const error = check_chars_options();
-  if (error != NULL) {
-    emsg(_(error));
-  }
-  rustvim_cellwidths_resolve(previous, error != NULL);
-  if (error != NULL) {
-    return;
-  }
-
-  changed_window_setting_all();
-  redraw_all_later(UPD_NOT_VALID);
 }
 
 /// "getcellwidths()" function

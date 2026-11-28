@@ -952,23 +952,21 @@ pub unsafe extern "C" fn string_convert_ext(
         )
 }
 
-/// Sorts native width ranges and installs an owned Rust table.
-///
-/// The returned opaque pointer owns the previous table until resolve consumes
-/// it. An overlap reports a Vim error and returns null before installation.
+/// Installs native width ranges while checking the editor's character options.
+/// An overlap reports the native error before any change to the active table.
 ///
 /// # Safety
-///
 /// For nonzero length, ranges must point to that many aligned, immutable
 /// NativeCellWidthRange entries in one allocation, fitting in a Rust slice.
 /// Each entry must have 0x80 <= first <= last and width one or two.
-/// Call on the editor thread after native initialization. The caller must
-/// resolve a non-null returned pointer exactly once.
+/// Call on the editor thread after native initialization. check_options must
+/// be valid to call there and report any option error before returning false.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_cellwidths_replace(
+pub unsafe extern "C" fn rustvim_cellwidths_update(
     ranges: *const NativeCellWidthRange,
     length: usize,
-) -> *mut libc::c_void {
+    check_options: unsafe extern "C" fn() -> bool,
+) -> bool {
     let ranges = if length == 0 {
         &[]
     } else {
@@ -997,33 +995,14 @@ pub unsafe extern "C" fn rustvim_cellwidths_replace(
             // SAFETY: The editor thread can report the native error. No width
             // table lock is held and start came from a validated Vimscript number.
             unsafe { cellwidths_report_overlap(start) };
-            return std::ptr::null_mut();
+            return false;
         }
         Err(error) => unreachable!("validated width ranges: {error}"),
     };
-    let previous = std::mem::replace(&mut *registered_context().lock_cell_widths(), replacement);
-    Box::into_raw(Box::new(previous)).cast()
-}
-
-/// Consumes a saved previous table, restoring it when rollback is requested.
-///
-/// Successful updates release the saved table; rollback releases the rejected
-/// active table instead. Native option checks and error reporting run before
-/// this call, while the provisional replacement remains visible.
-///
-/// # Safety
-///
-/// previous must be an unconsumed pointer returned by rustvim_cellwidths_replace.
-/// This call takes its ownership; the caller must not use or resolve it again.
-/// Native width updates must remain on the editor thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_cellwidths_resolve(previous: *mut libc::c_void, rollback: bool) {
-    assert!(!previous.is_null());
-    // SAFETY: The caller transfers exactly the Box returned by replace, once.
-    let previous = unsafe { Box::from_raw(previous.cast::<WidthOverrides>()) };
-    if rollback {
-        *registered_context().lock_cell_widths() = *previous;
-    }
+    registered_context().update_cell_widths(replacement, || {
+        // SAFETY: The caller supplies a check that can run on the editor thread.
+        unsafe { check_options() }
+    })
 }
 
 /// Converts a snapshot of the active table into a native Vimscript return list.
