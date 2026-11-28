@@ -164,6 +164,23 @@ pub enum WidthOverridesError {
     },
 }
 
+/// An invalid numeric prefix in a setcellwidths() list item.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub(super) enum WidthRangeInputError {
+    /// The numeric prefix has fewer or more than three fields.
+    #[error("cell width range requires three numbers")]
+    NumberCount,
+    /// The start is negative or an ASCII value.
+    #[error("cell width range starts below 0x80")]
+    AsciiStart,
+    /// The upper endpoint precedes the lower endpoint.
+    #[error("cell width range ends before its start")]
+    ReversedRange,
+    /// The supplied width is outside the valid choices.
+    #[error("cell width override requires one or two cells")]
+    InvalidWidth,
+}
+
 /// One inclusive non-ASCII range with a one- or two-cell user width.
 ///
 /// Endpoints are integer values rather than char: setcellwidths() accepts legacy
@@ -191,6 +208,38 @@ impl WidthRange {
             return Err(WidthOverridesError::Empty { start, end });
         }
         Ok(Self { range, width })
+    }
+
+    /// Validates the leading numbers of one Vimscript list item.
+    ///
+    /// # Errors
+    /// Reports the first field error in list order before checking for extra
+    /// numbers, preserving the native validation order.
+    pub(super) fn from_numbers(numbers: &[i64]) -> Result<Self, WidthRangeInputError> {
+        use WidthRangeInputError::*;
+
+        let &first = numbers.first().ok_or(NumberCount)?;
+        let first = u64::try_from(first)
+            .ok()
+            .filter(|&value| value >= 0x80)
+            .ok_or(AsciiStart)?;
+        let &last = numbers.get(1).ok_or(NumberCount)?;
+        let last = u64::try_from(last)
+            .ok()
+            .filter(|&value| value >= first)
+            .ok_or(ReversedRange)?;
+        let width = match numbers.get(2).ok_or(NumberCount)? {
+            1 => WidthOverride::Single,
+            2 => WidthOverride::Double,
+            _ => return Err(InvalidWidth),
+        };
+        if numbers.len() != 3 {
+            return Err(NumberCount);
+        }
+        Ok(Self {
+            range: first..=last,
+            width,
+        })
     }
 
     /// Borrows the original inclusive endpoints without narrowing their values.
@@ -270,6 +319,7 @@ mod tests {
     use super::WidthOverrides;
     use super::WidthOverridesError;
     use super::WidthRange;
+    use super::WidthRangeInputError;
     use super::character_cells_with_printability;
     use super::has_ambiguous_width_iter;
 
@@ -550,6 +600,32 @@ mod tests {
         let entry = range(0x80..=0x80, Single);
         assert_eq!(entry.range(), &(0x80..=0x80));
         assert_eq!(entry.width(), Single);
+    }
+
+    /// A field error takes precedence over missing or extra numbers.
+    #[test]
+    fn range_input_preserves_field_error_order() {
+        use WidthRangeInputError::*;
+
+        let cases: &[(&[i64], WidthRangeInputError)] = &[
+            (&[], NumberCount),
+            (&[-1], AsciiStart),
+            (&[0x33], AsciiStart),
+            (&[0x81, 0x80], ReversedRange),
+            (&[0x80, 0x80], NumberCount),
+            (&[0x80, 0x80, 3, 4], InvalidWidth),
+            (&[0x80, 0x80, 2, 4], NumberCount),
+        ];
+        for (numbers, expected) in cases {
+            assert_eq!(
+                WidthRange::from_numbers(numbers).as_ref().unwrap_err(),
+                expected
+            );
+        }
+        assert_eq!(
+            WidthRange::from_numbers(&[0x80, i64::MAX, 2]),
+            Ok(range(0x80..=0x7fff_ffff_ffff_ffff, Double)),
+        );
     }
 
     /// An empty replacement has no overrides for ASCII, Unicode, or legacy values.

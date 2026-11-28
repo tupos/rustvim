@@ -416,6 +416,53 @@ void cellwidths_report_overlap(varnumber_T start)
   semsg(_(e_overlapping_ranges_for_nr), (size_t)start);
 }
 
+/// Reports an invalid setcellwidths() item using its existing Vimscript error.
+void cellwidths_report_input_error(int error, int item)
+{
+  switch (error) {
+  case 1109:
+    semsg(_(e_list_item_nr_is_not_list), item);
+    return;
+  case 1110:
+    semsg(_(e_list_item_nr_does_not_contain_3_numbers), item);
+    return;
+  case 1111:
+    semsg(_(e_list_item_nr_range_invalid), item);
+    return;
+  case 1112:
+    semsg(_(e_list_item_nr_cell_width_invalid), item);
+    return;
+  case 1114:
+    emsg(_(e_only_values_of_0x80_and_higher_supported));
+    return;
+  default:
+    abort();
+  }
+}
+
+/// Reads the next list item and up to four numbers before its first nonnumber.
+static CellWidthRow read_cellwidths_row(const list_T *list, const listitem_T *previous)
+{
+  CellWidthRow row = {
+    .item = previous == NULL ? tv_list_first(list) : TV_LIST_ITEM_NEXT(list, previous),
+  };
+  const typval_T *const value = TV_LIST_ITEM_TV(row.item);
+  row.is_list = value->v_type == VAR_LIST && value->vval.v_list != NULL;
+  if (row.is_list) {
+    TV_LIST_ITER_CONST(value->vval.v_list, li, {
+      const typval_T *const number = TV_LIST_ITEM_TV(li);
+      if (number->v_type != VAR_NUMBER) {
+        break;
+      }
+      row.numbers[row.count++] = number->vval.v_number;
+      if (row.count == ARRAY_SIZE(row.numbers)) {
+        break;
+      }
+    });
+  }
+  return row;
+}
+
 /// Checks options against the candidate width table and reports any conflict.
 static bool check_cellwidths_options(void)
 {
@@ -435,67 +482,9 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     return;
   }
 
-  const list_T *const l = argvars[0].vval.v_list;
-  const size_t table_size = (size_t)tv_list_len(l);
-  CellWidthRange *const table = table_size == 0 ? NULL : xmalloc(table_size * sizeof(*table));
-
-  // Validate entries in list order while copying them to the transfer array.
-  int item = 0;
-  TV_LIST_ITER_CONST(l, li, {
-    const typval_T *const li_tv = TV_LIST_ITEM_TV(li);
-
-    if (li_tv->v_type != VAR_LIST || li_tv->vval.v_list == NULL) {
-      semsg(_(e_list_item_nr_is_not_list), item);
-      xfree(table);
-      return;
-    }
-
-    CellWidthRange *const range = &table[item];
-    const list_T *const li_l = li_tv->vval.v_list;
-    const listitem_T *lili = tv_list_first(li_l);
-    int i;
-    for (i = 0; lili != NULL; lili = TV_LIST_ITEM_NEXT(li_l, lili), i++) {
-      const typval_T *const lili_tv = TV_LIST_ITEM_TV(lili);
-      if (lili_tv->v_type != VAR_NUMBER) {
-        break;
-      }
-      const varnumber_T number = lili_tv->vval.v_number;
-      if (i == 0) {
-        if (number < 0x80) {
-          emsg(_(e_only_values_of_0x80_and_higher_supported));
-          xfree(table);
-          return;
-        }
-        range->first = number;
-      } else if (i == 1) {
-        if (number < range->first) {
-          semsg(_(e_list_item_nr_range_invalid), item);
-          xfree(table);
-          return;
-        }
-        range->last = number;
-      } else if (i == 2) {
-        if (number < 1 || number > 2) {
-          semsg(_(e_list_item_nr_cell_width_invalid), item);
-          xfree(table);
-          return;
-        }
-        range->width = number;
-      }
-    }
-
-    if (i != 3) {
-      semsg(_(e_list_item_nr_does_not_contain_3_numbers), item);
-      xfree(table);
-      return;
-    }
-
-    item++;
-  });
-
-  const bool updated = rustvim_cellwidths_update(table, table_size, check_cellwidths_options);
-  xfree(table);
-  if (updated) {
+  const list_T *const list = argvars[0].vval.v_list;
+  if (rustvim_cellwidths_update(list, tv_list_len(list), read_cellwidths_row,
+                                check_cellwidths_options)) {
     changed_window_setting_all();
     redraw_all_later(UPD_NOT_VALID);
   }

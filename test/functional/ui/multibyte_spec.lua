@@ -586,6 +586,15 @@ describe('multibyte rendering', function()
     eq(previous, fn.getcellwidths())
   end)
 
+  it('cell width overrides validate the numeric prefix in order', function()
+    t.matches('E1114:', t.pcall_err(fn.setcellwidths, { { 0x33 } }))
+    t.matches('E1111:', t.pcall_err(fn.setcellwidths, { { 0x101, 0x100 } }))
+    t.matches('E1112:', t.pcall_err(fn.setcellwidths, { { 0x100, 0x101, 3, 4 } }))
+
+    fn.setcellwidths({ { 0x100, 0x101, 1, 'ignored', 4 } })
+    eq({ { 0x100, 0x101, 1 } }, fn.getcellwidths())
+  end)
+
   it('cell width overrides roll back rejected replacements and clearing', function()
     command('set ambiwidth=single listchars=nbsp:¡ fillchars=vert:│')
     local previous = { { 0x754c, 0x754c, 1 } }

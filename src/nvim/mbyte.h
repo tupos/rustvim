@@ -86,23 +86,25 @@ pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
 const char *rustvim_unescape_multibyte(const char **input, char *output)
   REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 
-/// Temporary C representation of a validated setcellwidths() entry.
+/// One setcellwidths() list item and its leading run of numbers.
 typedef struct {
-  varnumber_T first;  ///< Inclusive lower endpoint.
-  varnumber_T last;   ///< Inclusive upper endpoint.
-  varnumber_T width;  ///< One or two display cells.
-} CellWidthRange;
+  const listitem_T *item;  ///< Current item, used to advance the list iterator.
+  varnumber_T numbers[4];  ///< At most three fields plus one extra number.
+  size_t count;  ///< Number of fields read.
+  bool is_list;  ///< The item is a non-null Vimscript list.
+} CellWidthRow;
 
 /// Returns one value's display width; ASCII and negative values occupy one cell.
 /// Unprintable non-ASCII values use four- or six-cell escapes.
 DLLEXPORT int utf_char2cells(int c) REAL_FATTR_PURE;
 /// Reports the first overlapping range found when preparing a replacement.
 DLLEXPORT void cellwidths_report_overlap(varnumber_T start);
-/// Installs the ranges if check_options accepts them. Pass size zero to clear.
-/// Reports an overlap before calling check_options. Returns false on failure.
-bool rustvim_cellwidths_update(const CellWidthRange *ranges, size_t size,
+/// Validates the list in order, then installs it if check_options accepts it.
+/// Returns false and reports the native error if any item or option is invalid.
+bool rustvim_cellwidths_update(const list_T *list, int size,
+                               CellWidthRow (*read_row)(const list_T *, const listitem_T *),
                                bool (*check_options)(void))
-  REAL_FATTR_NONNULL_ARG(3) REAL_FATTR_WARN_UNUSED_RESULT;
+  REAL_FATTR_NONNULL_ARG(1, 3, 4) REAL_FATTR_WARN_UNUSED_RESULT;
 /// Writes the active sorted ranges into a Vimscript return list.
 DLLEXPORT void rustvim_cellwidths_list(typval_T *rettv) REAL_FATTR_NONNULL_ALL;
 
