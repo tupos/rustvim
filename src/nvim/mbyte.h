@@ -117,6 +117,16 @@ DLLEXPORT int utf_fold(int c) REAL_FATTR_PURE;
 DLLEXPORT int utf_strnicmp(const char *s1, const char *s2, size_t n1, size_t n2)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Compares case-folded values with the same byte limit for both strings.
+DLLEXPORT int mb_strnicmp(const char *s1, const char *s2, size_t n)
+  REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
+/// Compares case-folded strings up to MAXCOL bytes.
+DLLEXPORT int mb_stricmp(const char *s1, const char *s2)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+/// Compares strings with optional case folding.
+DLLEXPORT int mb_strcmp_ic(bool ic, const char *s1, const char *s2)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Returns the BOM size for a buffer encoding name.
 int rustvim_bom_size(const char *encoding) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 /// Removes UTF-8 BOMs in place up to the first NUL.

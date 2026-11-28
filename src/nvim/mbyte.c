@@ -264,37 +264,6 @@ int utf16_to_utf8(const wchar_t *utf16, int utf16len, char **utf8)
 
 #endif
 
-/// Version of strnicmp() that handles multi-byte characters.
-/// Needed for Big5, Shift-JIS and UTF-8 encoding.  Other DBCS encodings can
-/// probably use strnicmp(), because there are no ASCII characters in the
-/// second byte.
-///
-/// @return  zero if s1 and s2 are equal (ignoring case), the difference between
-///          two characters otherwise.
-int mb_strnicmp(const char *s1, const char *s2, const size_t nn)
-  FUNC_ATTR_PURE FUNC_ATTR_WARN_UNUSED_RESULT
-{
-  return utf_strnicmp(s1, s2, nn, nn);
-}
-
-/// Compare strings case-insensitively
-///
-/// @note We need to call mb_stricmp() even when we aren't dealing with
-///       a multi-byte encoding because mb_stricmp() takes care of all ASCII and
-///       non-ascii encodings, including characters with umlauts in latin1,
-///       etc., while STRICMP() only handles the system locale version, which
-///       often does not handle non-ascii properly.
-///
-/// @param[in]  s1  First string to compare, not more then #MAXCOL characters.
-/// @param[in]  s2  Second string to compare, not more then #MAXCOL characters.
-///
-/// @return 0 if strings are equal, <0 if s1 < s2, >0 if s1 > s2.
-int mb_stricmp(const char *s1, const char *s2)
-  FUNC_ATTR_PURE FUNC_ATTR_NONNULL_ALL FUNC_ATTR_WARN_UNUSED_RESULT
-{
-  return mb_strnicmp(s1, s2, MAXCOL);
-}
-
 /// Copy a character, advancing the pointers
 ///
 /// @param[in,out]  fp  Source of the character to copy.
@@ -503,15 +472,4 @@ void f_charclass(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     return;
   }
   rettv->vval.v_number = mb_get_class(argvars[0].vval.v_string);
-}
-
-/// Compare strings
-///
-/// @param[in]  ic  True if case is to be ignored.
-///
-/// @return 0 if s1 == s2, <0 if s1 < s2, >0 if s1 > s2.
-int mb_strcmp_ic(bool ic, const char *s1, const char *s2)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_PURE FUNC_ATTR_WARN_UNUSED_RESULT
-{
-  return (ic ? mb_stricmp(s1, s2) : strcmp(s1, s2));
 }

@@ -41,6 +41,7 @@ use super::width::WidthOverridesError;
 use super::width::WidthRange;
 use super::width::WidthRangeInputError;
 use crate::context::registered_context;
+use crate::pos::MAX_COL_NUM;
 use crate::pos::Pos;
 
 #[link(name = "nvim")]
@@ -664,6 +665,56 @@ pub unsafe extern "C" fn utf_strnicmp(
         Comparison::EndOfInput(Ordering::Equal) => 0,
         Comparison::EndOfInput(Ordering::Greater) => 1,
         Comparison::Mismatch { first, second } => first - second,
+    }
+}
+
+/// Compares strings case-insensitively with a common byte limit.
+///
+/// # Safety
+/// For a nonzero limit, each pointer must be non-null and readable and
+/// immutable through its first NUL or for limit bytes, whichever comes first.
+/// A zero limit does not access either pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_strnicmp(
+    first: *const libc::c_char,
+    second: *const libc::c_char,
+    limit: usize,
+) -> libc::c_int {
+    // SAFETY: The caller supplies both string prefixes for the shared limit.
+    unsafe { utf_strnicmp(first, second, limit, limit) }
+}
+
+/// Compares NUL-terminated strings case-insensitively up to MAXCOL bytes.
+///
+/// # Safety
+/// Both pointers must identify readable, immutable NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_stricmp(
+    first: *const libc::c_char,
+    second: *const libc::c_char,
+) -> libc::c_int {
+    let limit = usize::try_from(MAX_COL_NUM).expect("MAXCOL fits in usize");
+    // SAFETY: The two C strings supply readable prefixes through NUL.
+    unsafe { mb_strnicmp(first, second, limit) }
+}
+
+/// Uses editor case folding or the platform's case-sensitive byte comparison.
+///
+/// # Safety
+/// Both pointers must identify readable, immutable NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_strcmp_ic(
+    ignore_case: bool,
+    first: *const libc::c_char,
+    second: *const libc::c_char,
+) -> libc::c_int {
+    // SAFETY: Both comparisons accept the caller's readable C strings.
+    unsafe {
+        if ignore_case {
+            mb_stricmp(first, second)
+        } else {
+            libc::strcmp(first, second)
+        }
     }
 }
 
@@ -1539,8 +1590,11 @@ mod tests {
     use super::convert_setup_ext;
     use super::iconv;
     use super::mb_get_class_tab;
+    use super::mb_strcmp_ic;
+    use super::mb_stricmp;
     use super::mb_string2cells;
     use super::mb_string2cells_len;
+    use super::mb_strnicmp;
     use super::native_locale_codeset;
     use super::normalize_native_encoding_name;
     use super::printability;
@@ -1791,6 +1845,25 @@ mod tests {
                 119
             );
             assert_eq!(utf_strnicmp(std::ptr::null(), lower.as_ptr(), 0, 1), -1);
+        }
+    }
+
+    /// The wrappers retain their byte limit and compare with the selected case mode.
+    #[test]
+    fn comparison_wrappers_preserve_bounds_and_case_mode() {
+        let first = c"Åx".as_ptr();
+        let second = c"åz".as_ptr();
+        // SAFETY: Both strings are terminated literals. A zero byte limit
+        // also allows null pointers because the comparator never reads them.
+        unsafe {
+            assert_eq!(mb_strnicmp(std::ptr::null(), std::ptr::null(), 0), 0);
+            assert_eq!(mb_strnicmp(first, second, 2), 0);
+            assert_eq!(mb_stricmp(first, second), -2);
+            assert_eq!(mb_strcmp_ic(true, first, second), -2);
+            assert_eq!(
+                mb_strcmp_ic(false, first, second),
+                libc::strcmp(first, second)
+            );
         }
     }
 
