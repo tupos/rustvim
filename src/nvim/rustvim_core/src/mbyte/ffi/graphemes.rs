@@ -498,6 +498,35 @@ pub unsafe extern "C" fn utfc_ptr2len(input: *const libc::c_char) -> libc::c_int
     unsafe { utfc_ptr2len_len(input, libc::c_int::MAX) }
 }
 
+/// Copies one display cluster and advances both native pointers.
+/// A leading NUL consumes zero bytes. The copied byte ranges may overlap.
+///
+/// # Safety
+/// `source` and `destination` must point to readable, writable, aligned pointer
+/// slots outside the copied bytes. The source value must satisfy utfc_ptr2len()
+/// while measuring the cluster. The destination must be non-null and writable
+/// for the measured byte count. The caller must allow the byte copy and both
+/// pointer updates, keeping the advanced pointers within their allocations or
+/// immediately past their ends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_copy_char(
+    source: *mut *const libc::c_char,
+    destination: *mut *mut libc::c_char,
+) {
+    // SAFETY: The caller supplies a readable pointer slot.
+    let input = unsafe { *source };
+    // SAFETY: The source and native options satisfy the length calculation.
+    let len = usize::try_from(unsafe { utfc_ptr2len(input) })
+        .expect("cluster byte length is nonnegative");
+    // SAFETY: Both ranges cover len bytes, may overlap, and the caller permits
+    // advancing the pointer slots by the same measured byte count.
+    unsafe {
+        std::ptr::copy(input, *destination, len);
+        *destination = (*destination).add(len);
+        *source = (*source).add(len);
+    }
+}
+
 /// Returns the first codepoint and advances the stored pointer past its cluster.
 ///
 /// A raw NUL returns zero and leaves the stored pointer unchanged.
@@ -580,6 +609,7 @@ mod tests {
     use super::NativeBoundaryTag;
     use super::NativeGraphemeError;
     use super::NativeIndicTag;
+    use super::mb_copy_char;
     use super::read_cluster_len;
     use super::utf_iscomposing_first;
 
@@ -639,6 +669,23 @@ mod tests {
         for value in [0x301, 0x20dd, 0x93e, 0x200d, 0x1f3fb] {
             assert!(utf_iscomposing_first(value), "{value:#x}");
         }
+    }
+
+    /// Copies the complete combining cluster even when the byte ranges overlap.
+    #[test]
+    fn copy_cluster_advances_both_pointers() {
+        let mut bytes = *b"e\xcc\x81x\0";
+        let start = bytes.as_mut_ptr().cast::<libc::c_char>();
+        let mut source = start.cast_const();
+        let mut destination = start.wrapping_add(1);
+
+        // SAFETY: The source has readable lookahead, and the destination holds
+        // the three copied bytes in the same array. Both pointer slots are writable.
+        unsafe { mb_copy_char(&mut source, &mut destination) };
+
+        assert_eq!(&bytes, b"ee\xcc\x81\0");
+        assert_eq!(source, start.wrapping_add(3).cast_const());
+        assert_eq!(destination, start.wrapping_add(4));
     }
 
     /// Reads only the first byte for NUL, illegal leads, and a one-byte bound.

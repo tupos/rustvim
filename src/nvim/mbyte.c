@@ -27,7 +27,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
-#include <string.h>
 #include <uv.h>
 #include <wctype.h>
 
@@ -263,20 +262,6 @@ int utf16_to_utf8(const wchar_t *utf16, int utf16len, char **utf8)
 }
 
 #endif
-
-/// Copy a character, advancing the pointers
-///
-/// @param[in,out]  fp  Source of the character to copy.
-/// @param[in,out]  tp  Destination to copy to.
-void mb_copy_char(const char **const fp, char **const tp)
-  FUNC_ATTR_NONNULL_ALL
-{
-  const size_t l = (size_t)utfc_ptr2len(*fp);
-
-  memmove(*tp, *fp, l);
-  *tp += l;
-  *fp += l;
-}
 
 // Find the next illegal byte sequence.
 void utf_find_illegal(void)

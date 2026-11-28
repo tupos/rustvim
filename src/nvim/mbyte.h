@@ -36,6 +36,8 @@ DLLEXPORT int utf_ptr2len(const char *p)
 /// Returns the first codepoint and advances past its cluster.
 /// A raw NUL returns zero without advancing.
 DLLEXPORT int mb_ptr2char_adv(const char **const pp) REAL_FATTR_NONNULL_ALL;
+/// Copies the first display cluster and advances both pointers. Buffers may overlap.
+DLLEXPORT void mb_copy_char(const char **const fp, char **const tp) REAL_FATTR_NONNULL_ALL;
 /// Returns one codepoint and advances past its bytes; combining marks stay separate.
 /// A raw NUL returns zero without advancing.
 DLLEXPORT int mb_cptr2char_adv(const char **pp) REAL_FATTR_NONNULL_ALL;
