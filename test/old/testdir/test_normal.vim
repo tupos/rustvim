@@ -3002,6 +3002,11 @@ func Test_normal_8g8()
   norm! 1G0l8g8
   call assert_equal([1, 6], getpos('.')[1:2])
 
+  " Use the same conversion when a match is on a later line.
+  call setline(1, ['valid', "x\u00c3\u00a9\u00e9"])
+  norm! 1G08g8
+  call assert_equal([2, 6], getpos('.')[1:2])
+
   bw!
 endfunc
 

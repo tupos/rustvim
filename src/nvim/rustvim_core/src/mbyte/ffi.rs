@@ -41,6 +41,8 @@ use super::width::WidthOverridesError;
 use super::width::WidthRange;
 use super::width::WidthRangeInputError;
 use crate::context::registered_context;
+use crate::defines::CVimString;
+use crate::pos::LineNum;
 use crate::pos::MAX_COL_NUM;
 use crate::pos::Pos;
 
@@ -154,30 +156,91 @@ pub unsafe extern "C" fn show_utf8() {
     unsafe { msg(message.as_ptr(), 0) };
 }
 
-/// Returns the original byte offset of an illegal sequence, or -1 on no match.
+/// Finds an illegal byte at or after the supplied cursor. Line zero means no match.
 ///
 /// # Safety
-/// input must be non-null and immutable for len readable bytes in one buffer
-/// allocation. len is the nonnegative byte count before the line terminator.
-/// A non-null converted must be an immutable, readable NUL-terminated string.
+/// The cursor must identify a valid byte column and line through last_line.
+/// encoding and file_encoding must point to readable NUL-terminated strings
+/// during converter setup. read_line must return a readable, immutable buffer
+/// line of its reported length plus a terminating NUL, valid until the next
+/// call. Run on the editor thread with the buffer and display options stable.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_illegal_byte_offset(
-    input: *const libc::c_char,
-    len: libc::c_int,
-    converted: *const libc::c_char,
-) -> libc::c_int {
-    let len = usize::try_from(len).expect("cursor line length is nonnegative");
-    // SAFETY: The caller supplies this readable buffer suffix.
-    let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
-    let converted = if converted.is_null() {
-        None
-    } else {
-        // SAFETY: A non-null converted pointer supplies a readable C string.
-        Some(unsafe { CStr::from_ptr(converted) }.to_bytes())
+pub unsafe extern "C" fn rustvim_find_illegal(
+    cursor: Pos,
+    last_line: LineNum,
+    encoding: *const libc::c_char,
+    file_encoding: *const libc::c_char,
+    read_line: unsafe extern "C" fn(LineNum) -> CVimString,
+) -> Pos {
+    let no_match = Pos {
+        line_num: 0,
+        ..cursor
     };
-    super::illegal_byte_offset(input, converted).map_or(-1, |offset| {
-        libc::c_int::try_from(offset).expect("the offset is within the native line length")
-    })
+    // SAFETY: The caller supplies both readable encoding names.
+    let (encoding, file_encoding) =
+        unsafe { (CStr::from_ptr(encoding), CStr::from_ptr(file_encoding)) };
+    let converter = OwnedConverter(
+        if matches!(
+            native_encoding_kind(file_encoding),
+            Some(
+                EncodingKind::SingleByte
+                    | EncodingKind::Latin1
+                    | EncodingKind::Latin9
+                    | EncodingKind::MacRoman
+            )
+        ) {
+            NativeConverter::for_names(encoding, true, file_encoding, true)
+                .unwrap_or(NativeConverter::NONE)
+        } else {
+            NativeConverter::NONE
+        },
+    );
+
+    let mut column = usize::try_from(cursor.col).expect("cursor column is nonnegative");
+    for line_num in cursor.line_num..=last_line {
+        // SAFETY: The line number is within the caller's stable buffer.
+        let line = unsafe { read_line(line_num) };
+        // SAFETY: The reader keeps this line valid and immutable for this step.
+        let bytes = unsafe { std::slice::from_raw_parts(line.data.cast::<u8>(), line.size) };
+        let input = &bytes[column..];
+        let offset = if converter.0.kind == CONV_NONE {
+            super::illegal_byte_offset(input, None)
+        } else {
+            // C conversion starts at the current column and stops at the first NUL.
+            let len = input
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(input.len());
+            // SAFETY: The line includes readable lookahead through its terminator.
+            // The converter guard holds the initialized descriptor.
+            let converted = unsafe {
+                with_native_conversion(
+                    &converter.0,
+                    line.data.add(column),
+                    len,
+                    false,
+                    |bytes, _| {
+                        let converted = bytes.split(|&byte| byte == 0).next().unwrap_or_default();
+                        super::illegal_byte_offset(input, Some(converted))
+                    },
+                )
+            };
+            let Some(offset) = converted else {
+                break;
+            };
+            offset
+        };
+
+        if let Some(offset) = offset {
+            return Pos {
+                line_num,
+                col: i32::try_from(column + offset).expect("match column fits the native line"),
+                col_add: 0,
+            };
+        }
+        column = 0;
+    }
+    no_match
 }
 
 /// Adjusts the byte column and virtual offset in a native cursor position.
@@ -796,10 +859,10 @@ impl From<LatinConverter> for NativeConverter {
     }
 }
 
-/// Holds a converter for one script call and releases its descriptor on drop.
-struct ScriptConverter(NativeConverter);
+/// Owns a temporary converter and releases its descriptor on drop.
+struct OwnedConverter(NativeConverter);
 
-impl Drop for ScriptConverter {
+impl Drop for OwnedConverter {
     /// Releases any iconv descriptor held by the converter.
     fn drop(&mut self) {
         // SAFETY: This guard owns the initialized converter. Null names reset it.
@@ -851,7 +914,7 @@ pub unsafe extern "C" fn rustvim_script_iconv(
         )
     };
     let vimscript = length.is_null();
-    let converter = ScriptConverter(
+    let converter = OwnedConverter(
         NativeConverter::for_names(&from, vimscript, &to, vimscript)
             .unwrap_or(NativeConverter::NONE),
     );
@@ -984,7 +1047,28 @@ pub unsafe extern "C" fn string_convert_ext(
         }
         result
     };
-    let report_unconverted = !unconverted_len.is_null();
+    // SAFETY: The caller supplies the initialized converter and readable input.
+    unsafe { with_native_conversion(converter, input, len, !unconverted_len.is_null(), finish) }
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Runs the configured conversion and lends its bytes to the caller.
+///
+/// # Safety
+/// For nonempty input the converter and the counted input with lookahead
+/// must meet the requirements of string_convert_ext(). Display settings must
+/// remain stable. The callback must not invalidate the input during the call.
+unsafe fn with_native_conversion<R>(
+    converter: *const NativeConverter,
+    input: *const libc::c_char,
+    len: usize,
+    report_unconverted: bool,
+    use_output: impl FnOnce(&[u8], Option<usize>) -> R,
+) -> Option<R> {
+    if len == 0 {
+        return Some(use_output(&[], None));
+    }
+
     // SAFETY: For nonempty input the caller supplies an initialized kind.
     let latin = match unsafe { (*converter).kind } {
         CONV_TO_UTF8 => LatinConverter::ToUtf8(LatinEncoding::Latin1),
@@ -1003,11 +1087,9 @@ pub unsafe extern "C" fn string_convert_ext(
                     report_unconverted,
                 )
             };
-            return result.map_or_else(std::ptr::null_mut, |result| {
-                finish(&result.bytes, result.unconverted)
-            });
+            return result.map(|result| use_output(&result.bytes, result.unconverted));
         }
-        _ => return std::ptr::null_mut(),
+        _ => return None,
     };
 
     // SAFETY: The caller supplies the immutable counted byte range.
@@ -1018,10 +1100,8 @@ pub unsafe extern "C" fn string_convert_ext(
         .convert(input, strict, report_unconverted, |value| {
             super::character_cells(value, width_options())
         })
-        .map_or_else(
-            |_| std::ptr::null_mut(),
-            |result| finish(&result.bytes, result.unconverted),
-        )
+        .ok()
+        .map(|result| use_output(&result.bytes, result.unconverted))
 }
 
 /// Checks each Vimscript item before installing a candidate width table.

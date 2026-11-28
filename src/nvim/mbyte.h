@@ -6,6 +6,7 @@
 #include <sys/types.h>  // IWYU pragma: keep
 #include <uv.h>  // IWYU pragma: keep
 
+#include "nvim/api/private/defs.h"
 #include "nvim/ascii_defs.h"
 #include "nvim/cmdexpand_defs.h"  // IWYU pragma: keep
 #include "nvim/eval/typval_defs.h"  // IWYU pragma: keep
@@ -76,10 +77,11 @@ DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 /// Shows the bytes of the cluster under the cursor for g8.
 DLLEXPORT void show_utf8(void);
-/// Finds the illegal sequence's buffer column relative to input, or returns -1.
-/// When converted is non-NULL, find the sequence there and map it back to input.
-colnr_T rustvim_illegal_byte_offset(const char *input, colnr_T len, const char *converted)
-  REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(1);
+/// Searches for an illegal byte through the supplied line reader.
+/// Returns a position with lnum zero when no match is found.
+pos_T rustvim_find_illegal(pos_T start, linenr_T last, const char *encoding,
+                         const char *fileencoding, String (*read_line)(linenr_T))
+  REAL_FATTR_NONNULL_ARG(3, 4, 5) REAL_FATTR_WARN_UNUSED_RESULT;
 /// Adjusts a cursor's byte column and virtual offset for the supplied line.
 pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
   REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;

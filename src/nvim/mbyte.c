@@ -22,6 +22,7 @@
 /// Vim scripts may contain an ":scriptencoding" command. This has an effect
 /// for some commands, like ":menutrans".
 
+#include <assert.h>
 #include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
@@ -263,52 +264,25 @@ int utf16_to_utf8(const wchar_t *utf16, int utf16len, char **utf8)
 
 #endif
 
+/// Borrows a line and its byte count for the duration of one search step.
+static String illegal_search_line(linenr_T lnum)
+{
+  const colnr_T len = ml_get_len(lnum);
+  assert(len >= 0);
+  return (String){ .data = ml_get(lnum), .size = (size_t)len };
+}
+
 // Find the next illegal byte sequence.
 void utf_find_illegal(void)
 {
-  pos_T pos = curwin->w_cursor;
-  vimconv_T vimconv;
-  char *converted = NULL;
-
-  vimconv.vc_type = CONV_NONE;
-  if (enc_canon_props(curbuf->b_p_fenc) & ENC_8BIT) {
-    // 'encoding' is "utf-8" but we are editing a 8-bit encoded file,
-    // possibly a utf-8 file with illegal bytes.  Setup for conversion
-    // from utf-8 to 'fileencoding'.
-    convert_setup(&vimconv, p_enc, curbuf->b_p_fenc);
+  const pos_T found = rustvim_find_illegal(curwin->w_cursor, curbuf->b_ml.ml_line_count,
+                                          p_enc, curbuf->b_p_fenc, illegal_search_line);
+  if (found.lnum == 0) {
+    beep_flush();
+    return;
   }
-
-  curwin->w_cursor.coladd = 0;
-  while (true) {
-    if (vimconv.vc_type != CONV_NONE) {
-      xfree(converted);
-      converted = string_convert(&vimconv, get_cursor_pos_ptr(), NULL);
-      if (converted == NULL) {
-        break;
-      }
-    }
-
-    const colnr_T len = get_cursor_pos_len();
-    const colnr_T offset = rustvim_illegal_byte_offset(get_cursor_pos_ptr(), len, converted);
-    if (offset >= 0) {
-      curwin->w_cursor.col += offset;
-      curwin->w_set_curswant = true;
-      goto theend;
-    }
-    if (curwin->w_cursor.lnum == curbuf->b_ml.ml_line_count) {
-      break;
-    }
-    curwin->w_cursor.lnum++;
-    curwin->w_cursor.col = 0;
-  }
-
-  // didn't find it: don't move and beep
-  curwin->w_cursor = pos;
-  beep_flush();
-
-theend:
-  xfree(converted);
-  convert_setup(&vimconv, NULL, NULL);
+  curwin->w_cursor = found;
+  curwin->w_set_curswant = true;
 }
 
 // If the cursor moves on an trail byte, set the cursor on the lead byte.
