@@ -129,13 +129,12 @@ DLLEXPORT void remove_bom(char *s) REAL_FATTR_NONNULL_ALL;
 DLLEXPORT int enc_canon_props(const char *name) REAL_FATTR_PURE;
 /// Returns a pointer past a leading 2byte- or 8bit- prefix.
 DLLEXPORT char *enc_skip(char *name) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
-/// Normalizes an encoding name and returns a string owned by the C caller.
-char *rustvim_normalize_encoding_name(const char *name)
-  REAL_FATTR_NONNULL_ALL REAL_FATTR_NONNULL_RET;
+/// Returns an allocated canonical name. Exact "default" uses the startup encoding.
+DLLEXPORT char *enc_canonize(char *name) REAL_FATTR_NONNULL_ALL REAL_FATTR_NONNULL_RET;
+/// Returns the canonical encoding for the current locale, or NULL when unavailable.
+/// Release the result of either function with xfree().
+DLLEXPORT char *enc_locale(void);
 
-/// Writes a locale codeset to output. Returns false for invalid UTF-8 or zero capacity.
-bool rustvim_extract_locale_codeset(const char *locale, char *output, size_t capacity)
-  REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 /// Returns a borrowed encoding name for completion, or NULL after the last entry.
 DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
 

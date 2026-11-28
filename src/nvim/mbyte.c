@@ -24,7 +24,6 @@
 
 #include <ctype.h>
 #include <limits.h>
-#include <locale.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -396,56 +395,6 @@ const char *mb_unescape(const char **const pp)
 {
   static char buf[5];
   return rustvim_unescape_multibyte(pp, buf);
-}
-
-/// Find the canonical name for encoding "enc".
-/// An exact "default" uses the default file encoding selected at startup.
-/// Other names are normalized by Rust.
-///
-/// @return  an allocated string.
-char *enc_canonize(char *enc)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_NONNULL_RET
-{
-  if (strcmp(enc, "default") == 0) {
-    // Use the default encoding as found by set_init_1().
-    return xstrdup(fenc_default);
-  }
-
-  return rustvim_normalize_encoding_name(enc);
-}
-
-#ifdef HAVE_LANGINFO_H
-# include <langinfo.h>
-#endif
-
-// Get the canonicalized encoding of the current locale.
-// Returns an allocated string when successful, NULL when not.
-char *enc_locale(void)
-{
-  const char *s;
-
-#ifdef HAVE_NL_LANGINFO_CODESET
-  if (!(s = nl_langinfo(CODESET)) || *s == NUL)
-#endif
-  {
-    if (!(s = setlocale(LC_CTYPE, NULL)) || *s == NUL) {
-      if ((s = os_getenv_noalloc("LC_ALL"))) {
-        if ((s = os_getenv_noalloc("LC_CTYPE"))) {
-          s = os_getenv_noalloc("LANG");
-        }
-      }
-    }
-  }
-
-  if (!s) {
-    return NULL;
-  }
-
-  char codeset[50];
-  if (!rustvim_extract_locale_codeset(s, codeset, sizeof(codeset))) {
-    return NULL;
-  }
-  return enc_canonize(codeset);
 }
 
 /// iconv() function
