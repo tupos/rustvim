@@ -82,6 +82,10 @@ colnr_T rustvim_illegal_byte_offset(const char *input, colnr_T len, const char *
 pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
   REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
 
+/// Unescapes a multibyte key into five writable bytes and advances input on success.
+const char *rustvim_unescape_multibyte(const char **input, char *output)
+  REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Temporary C representation of a validated setcellwidths() entry.
 typedef struct {
   varnumber_T first;  ///< Inclusive lower endpoint.

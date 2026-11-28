@@ -174,6 +174,40 @@ pub unsafe extern "C" fn rustvim_adjust_cursor_columns(
     )
 }
 
+/// Unescapes a multibyte key into the caller's buffer.
+///
+/// Advances the input pointer only on success, or returns null on failure.
+/// # Safety
+/// `input` must point to a readable and writable pointer to a NUL-terminated
+/// key stream. The stream must remain readable and immutable through its
+/// terminator. `output` must be non-null and writable for five bytes, disjoint
+/// from the pointer and the key stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_unescape_multibyte(
+    input: *mut *const libc::c_char,
+    output: *mut libc::c_char,
+) -> *const libc::c_char {
+    // SAFETY: The caller supplies a readable pointer to the key stream.
+    let start = unsafe { *input };
+    let stream = (0..).map(|offset| {
+        // SAFETY: The parser requests only bytes through the first NUL.
+        unsafe { *start.cast::<u8>().add(offset) }
+    });
+
+    let Some(key) = super::unescape_multibyte(stream) else {
+        return std::ptr::null();
+    };
+
+    // SAFETY: The output has room for the four bytes and terminator. The
+    // consumed bytes precede the source terminator, and input is writable.
+    unsafe {
+        std::ptr::copy_nonoverlapping(key.bytes.as_ptr(), output.cast::<u8>(), key.bytes.len());
+        *output.add(key.bytes.len()) = 0;
+        *input = start.add(key.consumed);
+    }
+    output
+}
+
 /// C ABI of one temporary CellWidthRange from mbyte.h.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

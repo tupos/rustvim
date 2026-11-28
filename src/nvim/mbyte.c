@@ -47,7 +47,6 @@
 #include "nvim/globals.h"
 #include "nvim/grid.h"
 #include "nvim/input.h"
-#include "nvim/keycodes.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mark.h"
 #include "nvim/mbyte.h"
@@ -444,38 +443,8 @@ void mb_check_adjust_col(void *win_)
 const char *mb_unescape(const char **const pp)
   FUNC_ATTR_WARN_UNUSED_RESULT FUNC_ATTR_NONNULL_ALL
 {
-  static char buf[6];
-  size_t buf_idx = 0;
-  uint8_t *str = (uint8_t *)(*pp);
-
-  // Must translate K_SPECIAL KS_SPECIAL KE_FILLER to K_SPECIAL.
-  // Maximum length of a utf-8 character is 4 bytes.
-  for (size_t str_idx = 0; str[str_idx] != NUL && buf_idx < 4; str_idx++) {
-    if (str[str_idx] == K_SPECIAL
-        && str[str_idx + 1] == KS_SPECIAL
-        && str[str_idx + 2] == KE_FILLER) {
-      buf[buf_idx++] = (char)K_SPECIAL;
-      str_idx += 2;
-    } else if (str[str_idx] == K_SPECIAL) {
-      break;  // A special key can't be a multibyte char.
-    } else {
-      buf[buf_idx++] = (char)str[str_idx];
-    }
-    buf[buf_idx] = NUL;
-
-    // Return a multi-byte character if it's found.  An illegal sequence
-    // will result in a 1 here.
-    if (utf_ptr2len(buf) > 1) {
-      *pp = (const char *)str + str_idx + 1;
-      return buf;
-    }
-
-    // Bail out quickly for ASCII.
-    if ((uint8_t)buf[0] < 128) {
-      break;
-    }
-  }
-  return NULL;
+  static char buf[5];
+  return rustvim_unescape_multibyte(pp, buf);
 }
 
 /// Find the canonical name for encoding "enc".

@@ -17,6 +17,7 @@ use std::ffi::CStr;
 use std::io::Write as _;
 
 use rustvim_unicode::decoding::decode;
+use rustvim_unicode::decoding::sequence_len;
 /// Shared encoder for native code and Rust rendering.
 pub(crate) use rustvim_unicode::encoding::EncodedCodepoint;
 use rustvim_unicode::encoding::encoded_len;
@@ -304,6 +305,48 @@ fn adjust_cursor_columns(
     cursor
 }
 
+/// One multibyte key and the length of its original representation.
+struct UnescapedKey {
+    /// Original character bytes with key escapes removed, padded with zeroes.
+    bytes: [u8; 4],
+    /// Number of bytes consumed from the key stream, including escapes.
+    consumed: usize,
+}
+
+/// Extracts one multibyte character from a Neovim key stream.
+///
+/// The key stream escapes literal K_SPECIAL bytes as K_SPECIAL KS_SPECIAL
+/// KE_FILLER. Other special keys, incomplete or malformed sequences, and
+/// one-byte or legacy five- and six-byte characters return None.
+fn unescape_multibyte(input: impl Iterator<Item = u8>) -> Option<UnescapedKey> {
+    const ESCAPED_K_SPECIAL: [u8; 3] = [0x80, 0xfe, b'X'];
+
+    let mut input = input.take_while(|&byte| byte != 0);
+    let first = input.next()?;
+    let width = sequence_len(first).ok()?;
+    if !(2..=4).contains(&width) {
+        return None;
+    }
+
+    let mut bytes = [0; 4];
+    bytes[0] = first;
+    let mut consumed = 1;
+    for byte in &mut bytes[1..width] {
+        *byte = input.next()?;
+        consumed += 1;
+        if *byte == ESCAPED_K_SPECIAL[0] {
+            let suffix = &ESCAPED_K_SPECIAL[1..];
+            if !input.by_ref().take(suffix.len()).eq(suffix.iter().copied()) {
+                return None;
+            }
+            consumed += suffix.len();
+        }
+    }
+
+    decode(&bytes[..width]).ok()?;
+    Some(UnescapedKey { bytes, consumed })
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::c_int;
@@ -335,6 +378,7 @@ mod tests {
     use super::format_utf8_under_cursor;
     use super::illegal_byte_offset;
     use super::printability;
+    use super::unescape_multibyte;
     use super::word_class_for_codepoint;
     use crate::pos::Pos;
 
@@ -457,6 +501,47 @@ mod tests {
                 adjust_cursor_columns(line, cursor, options, properties),
                 expected,
                 "{line:x?}, column {col}, virtual offset {col_add}"
+            );
+        }
+    }
+
+    /// Key unescaping preserves source byte counts and legacy encodings.
+    #[test]
+    fn unescapes_multibyte_key_and_counts_input() {
+        let cases: &[(&[u8], [u8; 4], usize)] = &[
+            (b"\xc3\xa9next", [0xc3, 0xa9, 0, 0], 2),
+            (b"\xe2\x80\xfeX\xa6\x80\xfd,", [0xe2, 0x80, 0xa6, 0], 5),
+            (b"\xf0\x90\x80\xfeX\x80\xfeX", [0xf0, 0x90, 0x80, 0x80], 8),
+            (b"\xc0\x80\xfeX", [0xc0, 0x80, 0, 0], 4),
+        ];
+
+        for &(input, bytes, consumed) in cases {
+            let key = unescape_multibyte(input.iter().copied()).expect("one multibyte key");
+            assert_eq!(key.bytes, bytes, "{input:x?}");
+            assert_eq!(key.consumed, consumed, "{input:x?}");
+        }
+    }
+
+    /// Other keys and partial sequences must fall back to the caller.
+    #[test]
+    fn skips_other_or_invalid_key_prefixes() {
+        let inputs: &[&[u8]] = &[
+            b"",
+            b"ascii",
+            b"\x80\xfeX",
+            b"\xe2\x80\xfd,",
+            b"\xe2\x80\xfe",
+            b"\xe2\x80\0X\xa6",
+            b"\xe2\0\xa6",
+            b"\xc3a",
+            b"\xf8\x88\x81\x81\x81",
+            b"\xfc\x84\x81\x81\x81\x81",
+        ];
+
+        for &input in inputs {
+            assert!(
+                unescape_multibyte(input.iter().copied()).is_none(),
+                "{input:x?}"
             );
         }
     }
