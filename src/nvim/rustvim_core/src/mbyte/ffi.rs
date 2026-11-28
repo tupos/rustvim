@@ -7,6 +7,7 @@ mod iconv;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::CStr;
+use std::ffi::CString;
 
 use rustvim_unicode::bom;
 use rustvim_unicode::decoding::DecodeError;
@@ -362,7 +363,8 @@ pub unsafe extern "C" fn enc_canonize(name: *mut libc::c_char) -> *mut libc::c_c
     // SAFETY: The caller supplies the readable, immutable C string.
     let name = unsafe { CStr::from_ptr(name) };
     // SAFETY: The caller guarantees that the startup default remains stable.
-    unsafe { copy_canonical_encoding_name(name.to_bytes()) }
+    let name = unsafe { canonical_encoding_name(name.to_bytes()) };
+    copy_native_string(&name)
 }
 
 /// Returns the current locale's canonical encoding in a native allocation.
@@ -386,7 +388,8 @@ pub unsafe extern "C" fn enc_locale() -> *mut libc::c_char {
         return std::ptr::null_mut();
     };
     // SAFETY: The caller guarantees that the startup default remains stable.
-    unsafe { copy_canonical_encoding_name(codeset.as_bytes()) }
+    let name = unsafe { canonical_encoding_name(codeset.as_bytes()) };
+    copy_native_string(&name)
 }
 
 /// Extracts a valid locale's codeset with the existing 49-byte limit.
@@ -398,21 +401,21 @@ fn native_locale_codeset(locale: &CStr) -> Option<Cow<'_, str>> {
     }))
 }
 
-/// Copies the normalized spelling or the exact `default` into a C allocation.
-///
+/// Resolves the normalized spelling or the exact `default`.
 /// # Safety
-/// Call on the editor thread while the startup default remains stable.
-unsafe fn copy_canonical_encoding_name(name: &[u8]) -> *mut libc::c_char {
+/// Call on the editor thread. The startup default must remain valid and
+/// immutable for as long as the returned name is borrowed.
+unsafe fn canonical_encoding_name(name: &[u8]) -> Cow<'_, [u8]> {
     if name == b"default" {
         // SAFETY: The editor thread owns the startup value and its lifetime.
         let default = unsafe { fenc_default };
         if default.is_null() {
-            return copy_native_string(b"utf-8");
+            return Cow::Borrowed(b"utf-8");
         }
         // SAFETY: A non-null startup default is a live NUL-terminated string.
-        return copy_native_string(unsafe { CStr::from_ptr(default) }.to_bytes());
+        return Cow::Borrowed(unsafe { CStr::from_ptr(default) }.to_bytes());
     }
-    copy_native_string(&normalize_native_encoding_name(name))
+    normalize_native_encoding_name(name)
 }
 
 /// Returns the longest UTF-8 prefix of a native encoding name.
@@ -719,6 +722,76 @@ impl From<LatinConverter> for NativeConverter {
             ..Self::NONE
         }
     }
+}
+
+/// Holds a converter for one script call and releases its descriptor on drop.
+struct ScriptConverter(NativeConverter);
+
+impl Drop for ScriptConverter {
+    /// Releases any iconv descriptor held by the converter.
+    fn drop(&mut self) {
+        // SAFETY: This guard owns the initialized converter. Null names reset it.
+        unsafe { convert_setup(&mut self.0, std::ptr::null(), std::ptr::null()) };
+    }
+}
+
+/// Canonicalizes a script encoding name after removing one native prefix.
+/// Borrows the original spelling when canonicalization leaves it intact.
+///
+/// # Safety
+/// Call on the editor thread while the startup default remains stable.
+unsafe fn script_encoding_name(name: &CStr) -> Cow<'_, CStr> {
+    let prefix = encoding_prefix_len(name.to_bytes());
+    let name = CStr::from_bytes_with_nul(&name.to_bytes_with_nul()[prefix..])
+        .expect("the suffix retains the original terminator");
+    // SAFETY: The startup default stays valid while we resolve and copy the name.
+    let canonical = unsafe { canonical_encoding_name(name.to_bytes()) };
+    if canonical.as_ref() == name.to_bytes() {
+        return Cow::Borrowed(name);
+    }
+    Cow::Owned(CString::new(canonical.into_owned()).expect("encoding names contain no NUL"))
+}
+
+/// Converts one string with the encoding rules of Vimscript or Lua.
+/// A null length selects Vimscript's NUL-terminated input and permits an
+/// unchanged result when conversion is unavailable. A non-null length selects
+/// Lua's counted input and keeps wide encodings distinct from UTF-8.
+///
+/// # Safety
+/// `from` and `to` must be readable immutable C strings. With a null `length`,
+/// `input` must be a readable immutable C string. Otherwise `length` must be
+/// writable and initialized to the number of readable input bytes in one
+/// allocation, with a readable NUL immediately after them. The length slot
+/// must be disjoint from the strings. Call on the editor thread with display
+/// options and the startup default stable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_script_iconv(
+    input: *const libc::c_char,
+    from: *const libc::c_char,
+    to: *const libc::c_char,
+    length: *mut usize,
+) -> *mut libc::c_char {
+    // SAFETY: The caller supplies immutable C strings and a stable default.
+    let (from, to) = unsafe {
+        (
+            script_encoding_name(CStr::from_ptr(from)),
+            script_encoding_name(CStr::from_ptr(to)),
+        )
+    };
+    let vimscript = length.is_null();
+    let converter = ScriptConverter(
+        NativeConverter::for_names(&from, vimscript, &to, vimscript)
+            .unwrap_or(NativeConverter::NONE),
+    );
+    if vimscript && converter.0.kind == CONV_NONE {
+        // SAFETY: Vimscript supplies a NUL-terminated string.
+        let input = unsafe { CStr::from_ptr(input) };
+        return copy_native_string(input.to_bytes());
+    }
+
+    // SAFETY: The guard keeps the initialized converter and descriptor live.
+    // The input and length slot meet the conversion entry point's requirements.
+    unsafe { string_convert(&converter.0, input, length) }
 }
 
 /// Sets up conversion between canonical names, treating wide encodings as UTF-8.

@@ -39,7 +39,6 @@
 #include "nvim/lua/xdiff.h"
 #include "nvim/map_defs.h"
 #include "nvim/mbyte.h"
-#include "nvim/mbyte_defs.h"
 #include "nvim/memline.h"
 #include "nvim/memory.h"
 #include "nvim/message.h"
@@ -545,20 +544,10 @@ static int nlua_iconv(lua_State *lstate)
   size_t str_len = 0;
   const char *str = lua_tolstring(lstate, 1, &str_len);
 
-  char *from = enc_canonize(enc_skip((char *)lua_tolstring(lstate, 2, NULL)));
-  char *to = enc_canonize(enc_skip((char *)lua_tolstring(lstate, 3, NULL)));
+  const char *from = lua_tolstring(lstate, 2, NULL);
+  const char *to = lua_tolstring(lstate, 3, NULL);
 
-  vimconv_T vimconv;
-  vimconv.vc_type = CONV_NONE;
-  convert_setup_ext(&vimconv, from, false, to, false);
-
-  char *ret = string_convert(&vimconv, (char *)str, &str_len);
-
-  convert_setup(&vimconv, NULL, NULL);
-
-  xfree(from);
-  xfree(to);
-
+  char *ret = rustvim_script_iconv(str, from, to, &str_len);
   if (ret == NULL) {
     lua_pushnil(lstate);
   } else {

@@ -152,6 +152,12 @@ DLLEXPORT char *string_convert(const vimconv_T *vcp, char *ptr, size_t *lenp);
 /// Also reports an incomplete input tail when unconvlenp is supplied.
 DLLEXPORT char *string_convert_ext(const vimconv_T *vcp, char *ptr, size_t *lenp, size_t *unconvlenp);
 
+/// Converts a script string and returns storage for xfree(), or NULL on failure.
+/// With a NULL length, use Vimscript's NUL-terminated input and conversion rules.
+/// Otherwise use *length input bytes and update *length with the output size.
+char *rustvim_script_iconv(const char *input, const char *from, const char *to, size_t *length)
+  REAL_FATTR_NONNULL_ARG(1, 2, 3) REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Opens a converter after removing any Vim-specific encoding prefix.
 DLLEXPORT void *my_iconv_open(char *to, char *from) REAL_FATTR_NONNULL_ALL;
 /// Converts one chunk or resets shift state when input and input_left are NULL.
