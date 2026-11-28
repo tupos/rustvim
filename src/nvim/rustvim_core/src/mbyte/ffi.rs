@@ -9,8 +9,6 @@ use std::cmp::Ordering;
 use std::ffi::CStr;
 
 use rustvim_unicode::bom;
-use rustvim_unicode::case::lowercase;
-use rustvim_unicode::case::uppercase;
 use rustvim_unicode::decoding::DecodeError;
 use rustvim_unicode::decoding::decode;
 use rustvim_unicode::decoding::sequence_len;
@@ -19,7 +17,10 @@ use rustvim_unicode::words::WordClass;
 
 use self::codepoints::utf_ptr2char;
 use super::Conversion;
+use super::case::CaseDirection;
+use super::case::CaseMap;
 use super::case::Comparison;
+use super::case::LocaleWidth;
 use super::case::compare_ignore_case;
 use super::case::fold;
 use super::case::map_case;
@@ -43,6 +44,16 @@ use crate::pos::Pos;
 
 #[link(name = "nvim")]
 unsafe extern "C" {
+    /// C-owned `'casemap'` option flags.
+    static mut cmp_flags: libc::c_uint;
+
+    /// Uses the platform's locale-dependent byte or wide-character case mapping.
+    ///
+    /// # Safety
+    /// The editor locale must remain stable, and the value must satisfy the
+    /// native mapping's input requirements.
+    fn rustvim_locale_case(value: libc::c_int, upper: bool, wide: bool) -> libc::c_int;
+
     /// C-owned Arabic-shaping setting.
     static mut p_arshape: libc::c_int;
     /// C-owned terminal-bidi setting.
@@ -500,16 +511,83 @@ pub extern "C" fn utf_fold(value: libc::c_int) -> libc::c_int {
     map_case(value, fold)
 }
 
-/// Returns the locale-independent simple uppercase mapping for a native value.
-#[unsafe(no_mangle)]
-pub extern "C" fn rustvim_toupper(value: libc::c_int) -> libc::c_int {
-    map_case(value, uppercase)
+/// Applies the current editor settings and delegates any locale conversion to C.
+///
+/// # Safety
+/// Call on the editor thread with the option and locale stable. Values passed
+/// to a native locale conversion must satisfy that function's input contract.
+unsafe fn map_editor_case(value: libc::c_int, direction: CaseDirection) -> libc::c_int {
+    // SAFETY: The editor thread owns changes to the option.
+    let flags = unsafe { cmp_flags };
+    // These bits match the generated C option flags, checked in mbyte.c.
+    let casemap = CaseMap {
+        internal: flags & 0x01 != 0,
+        keep_ascii: flags & 0x02 != 0,
+    };
+
+    casemap.map(value, direction, |width| {
+        // SAFETY: The caller guarantees a stable locale and valid input for its mapping.
+        unsafe {
+            rustvim_locale_case(
+                value,
+                matches!(direction, CaseDirection::Upper),
+                matches!(width, LocaleWidth::Wide),
+            )
+        }
+    })
 }
 
-/// Returns the locale-independent simple lowercase mapping for a native value.
+/// Obtains the uppercase mapping under the editor's current policy.
+///
+/// # Safety
+/// Call on the editor thread with 'casemap' and the locale stable. The value
+/// must be valid for the selected C locale function if it is used.
 #[unsafe(no_mangle)]
-pub extern "C" fn rustvim_tolower(value: libc::c_int) -> libc::c_int {
-    map_case(value, lowercase)
+pub unsafe extern "C" fn mb_toupper(value: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller supplies stable settings and a valid native value.
+    unsafe { map_editor_case(value, CaseDirection::Upper) }
+}
+
+/// Obtains the lowercase mapping under the editor's current policy.
+///
+/// # Safety
+/// The caller must meet the same requirements as mb_toupper().
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_tolower(value: libc::c_int) -> libc::c_int {
+    // SAFETY: The caller supplies stable settings and a valid native value.
+    unsafe { map_editor_case(value, CaseDirection::Lower) }
+}
+
+/// Tests whether the editor's uppercase mapping changes the value.
+///
+/// # Safety
+/// The caller must meet the same requirements as mb_toupper().
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_islower(value: libc::c_int) -> bool {
+    // SAFETY: The caller meets the case conversion's requirements.
+    let uppercase = unsafe { mb_toupper(value) };
+    uppercase != value
+}
+
+/// Tests whether the editor's lowercase mapping changes the value.
+///
+/// # Safety
+/// The caller must meet the same requirements as mb_tolower().
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_isupper(value: libc::c_int) -> bool {
+    // SAFETY: The caller meets the case conversion's requirements.
+    let lowercase = unsafe { mb_tolower(value) };
+    lowercase != value
+}
+
+/// Tests whether either of the editor's case mappings changes the value.
+///
+/// # Safety
+/// The caller must meet the requirements of both mb_toupper() and mb_tolower().
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_isalpha(value: libc::c_int) -> bool {
+    // SAFETY: Both case tests use the caller's stable editor settings and value.
+    unsafe { mb_islower(value) || mb_isupper(value) }
 }
 
 /// Compares strings case-insensitively through independent native byte limits.

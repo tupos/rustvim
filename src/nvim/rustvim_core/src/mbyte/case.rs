@@ -1,12 +1,70 @@
-//! Neovim's single-codepoint case folding and byte comparison.
+//! Neovim's case mapping, case folding, and byte comparison.
 
 #![forbid(unsafe_code)]
 
 use std::cmp::Ordering;
 
+use rustvim_unicode::case::lowercase;
 use rustvim_unicode::case::single_scalar_fold;
+use rustvim_unicode::case::uppercase;
 use rustvim_unicode::decoding::decode_after_first;
 use rustvim_unicode::encoding::EncodedCodepoint;
+
+/// The direction of a one-codepoint case conversion.
+#[derive(Clone, Copy)]
+pub(super) enum CaseDirection {
+    /// Convert to uppercase.
+    Upper,
+    /// Convert to lowercase.
+    Lower,
+}
+
+/// Chooses the platform's byte or wide-character case function.
+pub(super) enum LocaleWidth {
+    /// Use the locale's byte mapping for ASCII under `internal`.
+    Byte,
+    /// Use the locale's wide mapping when `internal` is absent.
+    Wide,
+}
+
+/// The two independent options in Neovim's `'casemap'`.
+#[derive(Clone, Copy)]
+pub(super) struct CaseMap {
+    /// Use the Unicode tables for values outside ASCII.
+    pub(super) internal: bool,
+    /// Use locale-independent ASCII mapping for values below 0x80.
+    pub(super) keep_ascii: bool,
+}
+
+impl CaseMap {
+    /// Changes one integer character value according to the editor settings.
+    /// The caller supplies the selected locale mapping for this value.
+    pub(super) fn map(
+        self,
+        value: i32,
+        direction: CaseDirection,
+        locale: impl FnOnce(LocaleWidth) -> i32,
+    ) -> i32 {
+        if value < 0x80 && self.keep_ascii {
+            return u8::try_from(value).map_or(value, |byte| {
+                i32::from(match direction {
+                    CaseDirection::Upper => byte.to_ascii_uppercase(),
+                    CaseDirection::Lower => byte.to_ascii_lowercase(),
+                })
+            });
+        }
+        if !self.internal {
+            return locale(LocaleWidth::Wide);
+        }
+        if value < 0x80 {
+            return locale(LocaleWidth::Byte);
+        }
+        map_case(value, |character| match direction {
+            CaseDirection::Upper => uppercase(character),
+            CaseDirection::Lower => lowercase(character),
+        })
+    }
+}
 
 /// Returns the full case fold when it contains exactly one Unicode scalar.
 ///
@@ -143,9 +201,58 @@ pub(super) fn map_case(value: i32, mapping: impl FnOnce(char) -> char) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use super::CaseDirection;
+    use super::CaseMap;
     use super::Comparison;
+    use super::LocaleWidth;
     use super::compare_ignore_case;
     use super::fold;
+
+    /// Checks both directions and the mapping source for each casemap setting.
+    #[test]
+    fn casemap_selects_ascii_unicode_or_locale() {
+        let inputs = [
+            (i32::from(b'i'), CaseDirection::Upper),
+            (i32::from(b'I'), CaseDirection::Lower),
+            (0xe9, CaseDirection::Upper),
+            (0xc9, CaseDirection::Lower),
+        ];
+        let locale = |width| match width {
+            LocaleWidth::Byte => -1,
+            LocaleWidth::Wide => -2,
+        };
+
+        for (internal, keep_ascii, expected) in [
+            (false, false, [-2, -2, -2, -2]),
+            (false, true, [0x49, 0x69, -2, -2]),
+            (true, false, [-1, -1, 0xc9, 0xe9]),
+            (true, true, [0x49, 0x69, 0xc9, 0xe9]),
+        ] {
+            let casemap = CaseMap {
+                internal,
+                keep_ascii,
+            };
+            let actual = inputs.map(|(value, direction)| casemap.map(value, direction, locale));
+            assert_eq!(
+                actual, expected,
+                "internal={internal}, keepascii={keep_ascii}"
+            );
+        }
+    }
+
+    /// Built-in mappings preserve negative and non-scalar values.
+    #[test]
+    fn builtin_casemap_preserves_noncharacter_values() {
+        let casemap = CaseMap {
+            internal: true,
+            keep_ascii: true,
+        };
+        for value in [-1, 0xd800, 0x11_0000] {
+            for direction in [CaseDirection::Upper, CaseDirection::Lower] {
+                assert_eq!(casemap.map(value, direction, |_| unreachable!()), value);
+            }
+        }
+    }
 
     /// Common full folds preserve nonletters and cover BMP and supplementary scripts.
     #[test]

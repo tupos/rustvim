@@ -35,6 +35,7 @@
 #include "auto/config.h"
 #include "nvim/arabic.h"
 #include "nvim/ascii_defs.h"
+#include "nvim/assert_defs.h"
 #include "nvim/buffer_defs.h"
 #include "nvim/charset.h"
 #include "nvim/cmdexpand_defs.h"
@@ -163,65 +164,15 @@ int utf_class(const int c)
   return utf_class_tab(c, curbuf->b_chartab);
 }
 
-// Vim's own character class functions.  These exist because many library
-// islower()/toupper() etc. do not work properly: they crash when used with
-// invalid values or can't handle latin1 when the locale is C.
-// Speed is most important here.
-
-/// Returns the uppercase equivalent of a codepoint according to 'casemap'.
-int mb_toupper(int a)
+/// Applies the platform's narrow or wide locale case mapping.
+int rustvim_locale_case(int c, bool upper, bool wide)
 {
-  // If 'casemap' contains "keepascii" use ASCII style toupper().
-  if (a < 128 && (cmp_flags & kOptCmpFlagKeepascii)) {
-    return TOUPPER_ASC(a);
+  STATIC_ASSERT(kOptCmpFlagInternal == 0x01 && kOptCmpFlagKeepascii == 0x02,
+                "Rust and C casemap flag values must agree");
+  if (wide) {
+    return (int)(upper ? towupper((wint_t)c) : towlower((wint_t)c));
   }
-
-  if (!(cmp_flags & kOptCmpFlagInternal)) {
-    return (int)towupper((wint_t)a);
-  }
-
-  // For characters below 128 use locale sensitive toupper().
-  if (a < 128) {
-    return TOUPPER_LOC(a);
-  }
-
-  return rustvim_toupper(a);
-}
-
-bool mb_islower(int a)
-{
-  return mb_toupper(a) != a;
-}
-
-/// Returns the lowercase equivalent of a codepoint according to 'casemap'.
-int mb_tolower(int a)
-{
-  // If 'casemap' contains "keepascii" use ASCII style tolower().
-  if (a < 128 && (cmp_flags & kOptCmpFlagKeepascii)) {
-    return TOLOWER_ASC(a);
-  }
-
-  if (!(cmp_flags & kOptCmpFlagInternal)) {
-    return (int)towlower((wint_t)a);
-  }
-
-  // For characters below 128 use locale sensitive tolower().
-  if (a < 128) {
-    return TOLOWER_LOC(a);
-  }
-
-  return rustvim_tolower(a);
-}
-
-bool mb_isupper(int a)
-{
-  return mb_tolower(a) != a;
-}
-
-bool mb_isalpha(int a)
-  FUNC_ATTR_WARN_UNUSED_RESULT
-{
-  return mb_islower(a) || mb_isupper(a);
+  return upper ? TOUPPER_LOC(c) : TOLOWER_LOC(c);
 }
 
 #ifdef MSWIN

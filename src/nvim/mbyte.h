@@ -170,10 +170,16 @@ DLLEXPORT bool utf_allow_break_after(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNU
 /// Returns true when wrapping can split between the two values.
 DLLEXPORT bool utf_allow_break(int first, int second) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
 
-/// Applies the internal uppercase mapping to one codepoint, independent of locale.
-int rustvim_toupper(int c) REAL_FATTR_CONST;
-/// Applies the internal lowercase mapping to one codepoint, independent of locale.
-int rustvim_tolower(int c) REAL_FATTR_CONST;
+/// Returns the uppercase equivalent under the current 'casemap' and locale.
+DLLEXPORT int mb_toupper(int c);
+/// Returns the lowercase equivalent under the current 'casemap' and locale.
+DLLEXPORT int mb_tolower(int c);
+/// Tests whether the uppercase mapping changes this value.
+DLLEXPORT bool mb_islower(int c);
+/// Tests whether the lowercase mapping changes this value.
+DLLEXPORT bool mb_isupper(int c);
+/// Tests whether either case mapping changes this value.
+DLLEXPORT bool mb_isalpha(int c) REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Applies native printability ranges; callers handle ASCII classification.
 /// Legacy values outside the excluded ranges retain their native result.
