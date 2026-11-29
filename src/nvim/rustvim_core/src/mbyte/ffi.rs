@@ -44,6 +44,7 @@ use super::width::WidthRange;
 use super::width::WidthRangeInputError;
 use crate::context::registered_context;
 use crate::defines::CVimString;
+use crate::eval::ffi::NativeList;
 use crate::pos::LineNum;
 use crate::pos::MAX_COL_NUM;
 use crate::pos::Pos;
@@ -119,15 +120,6 @@ unsafe extern "C" {
 
     /// Reports the offending start of an overlapping cell width range.
     fn cellwidths_report_overlap(start: i64);
-
-    /// Allocates and assigns a Vimscript list to an exclusive native return slot.
-    fn tv_list_alloc_ret(rettv: *mut libc::c_void, len: isize) -> *mut libc::c_void;
-    /// Allocates an unreferenced native list with capacity for len entries.
-    fn tv_list_alloc(len: isize) -> *mut libc::c_void;
-    /// Appends a number to a writable native list.
-    fn tv_list_append_number(list: *mut libc::c_void, value: i64);
-    /// Appends a native list and increments its reference count.
-    fn tv_list_append_list(list: *mut libc::c_void, entry: *mut libc::c_void);
 }
 
 /// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
@@ -306,13 +298,6 @@ pub unsafe extern "C" fn rustvim_unescape_multibyte(
         *input = start.add(key.consumed);
     }
     output
-}
-
-/// Opaque handle for C's list_T. Rust only passes pointers to the native reader.
-#[repr(C)]
-pub struct NativeList {
-    /// Keeps the native layout private.
-    _private: [u8; 0],
 }
 
 /// Opaque handle for C's listitem_T, used as a cursor by the native reader.
@@ -1167,39 +1152,6 @@ pub unsafe extern "C" fn rustvim_cellwidths_update(
         // SAFETY: The caller supplies a check that can run on the editor thread.
         unsafe { check_options() }
     })
-}
-
-/// Converts a snapshot of the active table into a native Vimscript return list.
-///
-/// # Safety
-///
-/// rettv must be an aligned, writable typval_T return slot exclusively available
-/// for this call. Native list allocation must be initialized, and this call must
-/// run on the editor thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_cellwidths_list(rettv: *mut libc::c_void) {
-    assert!(!rettv.is_null());
-    let ranges = registered_context().lock_cell_widths().ranges().to_vec();
-    let length = isize::try_from(ranges.len()).expect("native list length fits ptrdiff_t");
-    // SAFETY: The caller provides the return slot; allocation creates writable
-    // lists and appending retains their native ownership. No Rust borrow or
-    // width-table lock survives into these native calls.
-    unsafe {
-        let list = tv_list_alloc_ret(rettv, length);
-        for range in ranges {
-            let entry = tv_list_alloc(3);
-            let first =
-                i64::try_from(*range.range().start()).expect("native endpoint fits varnumber_T");
-            let last =
-                i64::try_from(*range.range().end()).expect("native endpoint fits varnumber_T");
-            let width =
-                i64::try_from(usize::from(range.width())).expect("user width is one or two");
-            tv_list_append_number(entry, first);
-            tv_list_append_number(entry, last);
-            tv_list_append_number(entry, width);
-            tv_list_append_list(list, entry);
-        }
-    }
 }
 
 /// Converts a semantic word group to the number used by C callers.

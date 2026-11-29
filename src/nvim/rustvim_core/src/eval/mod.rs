@@ -1,3 +1,5 @@
+pub(crate) mod ffi;
+
 use crate::pos::{self};
 
 /// Type used for script ID

@@ -121,8 +121,6 @@ bool rustvim_cellwidths_update(const list_T *list, int size,
                                CellWidthRow (*read_row)(const list_T *, const listitem_T *),
                                bool (*check_options)(void))
   REAL_FATTR_NONNULL_ARG(1, 3, 4) REAL_FATTR_WARN_UNUSED_RESULT;
-/// Writes the active sorted ranges into a Vimscript return list.
-DLLEXPORT void rustvim_cellwidths_list(typval_T *rettv) REAL_FATTR_NONNULL_ALL;
 
 /// Folds one value only when its full Unicode fold contains one codepoint.
 /// Expanding folds, invalid codepoints, and legacy values remain unchanged.

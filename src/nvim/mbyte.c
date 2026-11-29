@@ -260,12 +260,6 @@ void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
   }
 }
 
-/// "getcellwidths()" function
-void f_getcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
-{
-  rustvim_cellwidths_list(rettv);
-}
-
 void f_charclass(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
 {
   if (tv_check_for_string_arg(argvars, 0) == FAIL

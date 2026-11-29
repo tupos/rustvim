@@ -5,6 +5,7 @@
 
 #include "nvim/cmdexpand_defs.h"  // IWYU pragma: keep
 #include "nvim/eval/typval_defs.h"
+#include "nvim/macros_defs.h"
 #include "nvim/pos_defs.h"  // IWYU pragma: keep
 #include "nvim/types_defs.h"
 
@@ -27,5 +28,8 @@ typedef struct {
   VimLFunc func;      ///< Function implementation.
   EvalFuncData data;  ///< Userdata for function implementation.
 } EvalFuncDef;
+
+/// Returns the active cell width overrides.
+EXTERN_EXPORT(void, f_getcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 
 #include "eval/funcs.h.generated.h"
