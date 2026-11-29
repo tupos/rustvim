@@ -5,12 +5,18 @@
 #include "nvim/ascii_defs.h"
 #include "nvim/ex_cmds_defs.h"  // IWYU pragma: keep
 #include "nvim/extmark_defs.h"  // IWYU pragma: keep
+#include "nvim/func_attr.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mark_defs.h"  // IWYU pragma: keep
 #include "nvim/os/time.h"
+#include "nvim/pos_defs.h"
 
 #include "mark.h.generated.h"
 #include "mark.h.inline.generated.h"
+
+/// Adjusts a mark's byte column and virtual offset for the supplied line.
+pos_T rustvim_adjust_mark_position(const char *line, colnr_T len, pos_T mark)
+  REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Convert mark name to the offset
 static inline int mark_global_index(const char name)

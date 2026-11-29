@@ -26,7 +26,11 @@ use rustvim_unicode::words;
 use rustvim_unicode::words::WordClass;
 
 pub(crate) use self::clusters::ClusterInfo;
+pub(crate) use self::clusters::CodepointProperties;
+pub(crate) use self::clusters::DisplayOptions;
 use self::encoding_names::EncodingKind;
+pub(crate) use self::ffi::codepoint_properties;
+pub(crate) use self::ffi::display_options;
 use self::latin::Converter as LatinConverter;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;
@@ -286,7 +290,7 @@ fn illegal_byte_offset(input: &[u8], converted: Option<&[u8]>) -> Option<usize> 
 /// zero takes the native shortcut and keeps its virtual offset.
 fn adjust_cursor_columns(
     line: &[u8],
-    mut cursor: Pos,
+    cursor: Pos,
     options: clusters::DisplayOptions,
     properties: impl Fn(u32) -> clusters::CodepointProperties,
 ) -> Pos {
@@ -299,12 +303,24 @@ fn adjust_cursor_columns(
         Ok(_) => line.len().saturating_sub(1),
         Err(_) => 0,
     };
+    adjust_position_at_column(line, cursor, column, options, properties)
+}
+
+/// Moves a normalized byte column to its cluster start and corrects its virtual offset.
+/// Column is an index in the line or the position of its terminating NUL.
+pub(crate) fn adjust_position_at_column(
+    line: &[u8],
+    mut position: Pos,
+    column: usize,
+    options: clusters::DisplayOptions,
+    properties: impl Fn(u32) -> clusters::CodepointProperties,
+) -> Pos {
     let backward = graphemes::head_offset(line, column, options.arabic_ligatures).unwrap_or(0);
     let column = column - backward;
-    cursor.col = i32::try_from(column).expect("the adjusted column fits the native position");
+    position.col = i32::try_from(column).expect("the adjusted column fits the native position");
 
     let tail = &line[column..];
-    if cursor.col_add == 1
+    if position.col_add == 1
         && let Some(&first) = tail.first()
     {
         let value = decode(tail).map_or(u32::from(first), |decoded| decoded.value);
@@ -318,10 +334,10 @@ fn adjust_cursor_columns(
             && clusters::first_cluster(tail, options, properties)
                 .is_some_and(|cluster| cluster.cells > 1)
         {
-            cursor.col_add = 0;
+            position.col_add = 0;
         }
     }
-    cursor
+    position
 }
 
 /// One multibyte key and the length of its original representation.

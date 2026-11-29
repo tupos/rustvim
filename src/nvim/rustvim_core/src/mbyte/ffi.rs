@@ -1391,7 +1391,7 @@ pub unsafe extern "C" fn utf_ambiguous_width(input: *const libc::c_char) -> bool
 }
 
 /// Captures C-owned settings as ordinary Rust values for one cluster scan.
-pub(super) fn display_options(glyph_capacity: usize) -> DisplayOptions {
+pub(crate) fn display_options(glyph_capacity: usize) -> DisplayOptions {
     // SAFETY: Rendering reads native option storage synchronously on Neovim's
     // main thread; these values are copied and no reference to the globals escapes.
     unsafe {
@@ -1407,7 +1407,7 @@ pub(super) fn display_options(glyph_capacity: usize) -> DisplayOptions {
 ///
 /// ASCII controls use the native escape width; printable ASCII occupies one
 /// cell. Other decoded values use the Rust character-width policy directly.
-pub(super) fn codepoint_properties(value: u32) -> CodepointProperties {
+pub(crate) fn codepoint_properties(value: u32) -> CodepointProperties {
     let cells = match value {
         0x20..=0x7e => 1,
         0..=0x7f => {
