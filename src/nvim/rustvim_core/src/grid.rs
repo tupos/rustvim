@@ -544,7 +544,13 @@ unsafe extern "C" {
     static mut p_tbidi: libc::c_int;
 
     fn decor_check_invalid_glyphs();
-    fn check_chars_options() -> bool;
+
+    /// Checks listchars and fillchars, returning an error message or a null pointer.
+    ///
+    /// # Safety
+    /// Call on the editor thread with initialized window and option state.
+    fn check_chars_options() -> *const libc::c_char;
+
     /// Shape one Arabic base codepoint using its neighboring screen cells.
     #[link_name = "arabic_shape"]
     fn arabic_shape_ffi(

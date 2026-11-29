@@ -86,7 +86,9 @@ pub extern "C" fn schar_cache_clear_if_full() -> bool {
 pub extern "C" fn schar_cache_clear() {
     unsafe { decor_check_invalid_glyphs() };
     lock_glyph_mapping().clear();
-    if unsafe { check_chars_options() } {
+    // SAFETY: Cache clearing runs on the editor thread with initialized options.
+    let error = unsafe { check_chars_options() };
+    if !error.is_null() {
         panic!("Erroc checking chars options");
     }
 }
