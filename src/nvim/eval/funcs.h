@@ -31,5 +31,7 @@ typedef struct {
 
 /// Returns the active cell width overrides.
 EXTERN_EXPORT(void, f_getcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
+/// Installs the supplied cell width overrides.
+EXTERN_EXPORT(void, f_setcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 
 #include "eval/funcs.h.generated.h"

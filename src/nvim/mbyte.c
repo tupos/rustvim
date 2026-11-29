@@ -211,7 +211,7 @@ void cellwidths_report_input_error(int error, int item)
 }
 
 /// Reads the next list item and up to four numbers before its first nonnumber.
-static CellWidthRow read_cellwidths_row(const list_T *list, const listitem_T *previous)
+CellWidthRow cellwidths_read_row(const list_T *list, const listitem_T *previous)
 {
   CellWidthRow row = {
     .item = previous == NULL ? tv_list_first(list) : TV_LIST_ITEM_NEXT(list, previous),
@@ -233,31 +233,31 @@ static CellWidthRow read_cellwidths_row(const list_T *list, const listitem_T *pr
   return row;
 }
 
-/// Checks options against the candidate width table and reports any conflict.
-static bool check_cellwidths_options(void)
+/// Reads the setter's list argument and reports E714 on failure.
+CellWidthList cellwidths_read_list(const typval_T *arg)
+  FUNC_ATTR_NONNULL_ALL
 {
-  const char *const error = check_chars_options();
-  if (error != NULL) {
-    emsg(_(error));
-    return false;
+  if (arg->v_type != VAR_LIST || arg->vval.v_list == NULL) {
+    emsg(_(e_listreq));
+    return (CellWidthList){ 0 };
   }
-  return true;
+
+  const list_T *const list = arg->vval.v_list;
+  return (CellWidthList){ .list = list, .length = tv_list_len(list) };
 }
 
-/// "setcellwidths()" function
-void f_setcellwidths(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
+/// Reports the translated option error for a candidate width table.
+void cellwidths_report_option_error(const char *error)
+  FUNC_ATTR_NONNULL_ALL
 {
-  if (argvars[0].v_type != VAR_LIST || argvars[0].vval.v_list == NULL) {
-    emsg(_(e_listreq));
-    return;
-  }
+  emsg(_(error));
+}
 
-  const list_T *const list = argvars[0].vval.v_list;
-  if (rustvim_cellwidths_update(list, tv_list_len(list), read_cellwidths_row,
-                                check_cellwidths_options)) {
-    changed_window_setting_all();
-    redraw_all_later(UPD_NOT_VALID);
-  }
+/// Invalidates window display state after installing cell widths.
+void cellwidths_redraw(void)
+{
+  changed_window_setting_all();
+  redraw_all_later(UPD_NOT_VALID);
 }
 
 void f_charclass(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)

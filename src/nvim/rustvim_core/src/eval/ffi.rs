@@ -1,9 +1,17 @@
 //! Native Vimscript function dispatch and value handles.
 
+use std::ptr;
+
 use libc::c_char;
+use libc::c_int;
 use libc::c_void;
 
 use crate::context::registered_context;
+use crate::mbyte::width::WidthOverrides;
+use crate::mbyte::width::WidthOverridesError;
+use crate::mbyte::width::WidthRange;
+use crate::mbyte::width::WidthRangeInputError;
+use crate::option::check_chars_options;
 
 /// Opaque C typval_T. Native code owns the value layout and lifetime.
 #[repr(C)]
@@ -17,6 +25,35 @@ pub(crate) struct NativeTypval {
 pub(crate) struct NativeList {
     /// Keeps the native layout private.
     _private: [u8; 0],
+}
+
+/// Borrowed list and item count returned by the native argument reader.
+#[repr(C)]
+struct NativeCellWidthList {
+    /// A null handle means argument validation failed and the error was reported.
+    list: *const NativeList,
+    /// Number of items in the list.
+    length: c_int,
+}
+
+/// Opaque handle for C's listitem_T, used as a cursor by the native reader.
+#[repr(C)]
+struct NativeListItem {
+    /// Keeps the native layout private.
+    _private: [u8; 0],
+}
+
+/// C ABI of one CellWidthRow from mbyte.h.
+#[repr(C)]
+struct NativeCellWidthRow {
+    /// Current native list item, retained only to advance the iterator.
+    item: *const NativeListItem,
+    /// Up to three expected values and one extra numeric item.
+    numbers: [i64; 4],
+    /// Number of initialized values belonging to the numeric prefix.
+    count: usize,
+    /// Whether the outer item holds a non-null list.
+    is_list: bool,
 }
 
 /// Opaque C handler for Vimscript functions backed by native API calls.
@@ -41,6 +78,46 @@ pub(crate) union EvalFuncData {
 
 #[link(name = "nvim")]
 unsafe extern "C" {
+    /// Validates the first setter argument and reports E714 on failure.
+    ///
+    /// # Safety
+    /// Arg must be a readable native value on the editor thread.
+    fn cellwidths_read_list(arg: *const NativeTypval) -> NativeCellWidthList;
+
+    /// Borrows one row and copies its leading numeric values.
+    ///
+    /// # Safety
+    /// List must be live and immutable. A null previous pointer selects the first
+    /// item. Otherwise previous must be an item in the list with a successor.
+    fn cellwidths_read_row(
+        list: *const NativeList,
+        previous: *const NativeListItem,
+    ) -> NativeCellWidthRow;
+
+    /// Reports the corresponding error for an invalid list item.
+    ///
+    /// # Safety
+    /// Call on the editor thread with one of E1109, E1110, E1111, E1112, or E1114.
+    fn cellwidths_report_input_error(error: c_int, item: c_int);
+
+    /// Reports the offending start of an overlapping cell width range.
+    ///
+    /// # Safety
+    /// Call on the editor thread with a validated native range endpoint.
+    fn cellwidths_report_overlap(start: i64);
+
+    /// Reports a translated option validation error.
+    ///
+    /// # Safety
+    /// Error must be readable through its NUL. Call on the editor thread.
+    fn cellwidths_report_option_error(error: *const c_char);
+
+    /// Invalidates display state after a successful update.
+    ///
+    /// # Safety
+    /// Call on the editor thread with initialized window state.
+    fn cellwidths_redraw();
+
     /// Allocates a list and assigns it to the supplied return value.
     ///
     /// # Safety
@@ -96,5 +173,77 @@ pub(crate) unsafe extern "C" fn f_getcellwidths(
             tv_list_append_number(entry, width);
             tv_list_append_list(list, entry);
         }
+    }
+}
+
+/// Installs the cell width overrides specified by one Vimscript list.
+///
+/// # Safety
+/// The dispatcher must supply a readable argument slot whose list and items
+/// remain live and immutable during the call. Call on the editor thread with
+/// initialized window and option state.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn f_setcellwidths(
+    args: *mut NativeTypval,
+    _rettv: *mut NativeTypval,
+    _data: EvalFuncData,
+) {
+    // SAFETY: The dispatcher supplies the readable argument and editor state.
+    let NativeCellWidthList { list, length } = unsafe { cellwidths_read_list(args) };
+    if list.is_null() {
+        return;
+    }
+
+    let length = usize::try_from(length).expect("native list length is nonnegative");
+    let mut ranges = Vec::with_capacity(length);
+    let mut previous = ptr::null();
+    for index in 0..length {
+        // SAFETY: Each call borrows the next item in the live, immutable list.
+        let row = unsafe { cellwidths_read_row(list, previous) };
+        previous = row.item;
+        let error = if row.is_list {
+            match WidthRange::from_numbers(&row.numbers[..row.count]) {
+                Ok(range) => {
+                    ranges.push(range);
+                    continue;
+                }
+                Err(WidthRangeInputError::NumberCount) => 1110,
+                Err(WidthRangeInputError::ReversedRange) => 1111,
+                Err(WidthRangeInputError::InvalidWidth) => 1112,
+                Err(WidthRangeInputError::AsciiStart) => 1114,
+            }
+        } else {
+            1109
+        };
+        let index = c_int::try_from(index).expect("the item index fits the native list length");
+        // SAFETY: The dispatcher runs on the editor thread and the error is supported.
+        unsafe { cellwidths_report_input_error(error, index) };
+        return;
+    }
+
+    let replacement = match WidthOverrides::try_from(ranges) {
+        Ok(replacement) => replacement,
+        Err(WidthOverridesError::Overlap { start }) => {
+            let start = i64::try_from(start).expect("native endpoint fits varnumber_T");
+            // SAFETY: This is a validated endpoint and the dispatcher is on the editor thread.
+            unsafe { cellwidths_report_overlap(start) };
+            return;
+        }
+        Err(error) => unreachable!("validated width ranges: {error}"),
+    };
+    let installed = registered_context().update_cell_widths(replacement, || {
+        // SAFETY: The dispatcher provides initialized windows and options on the editor thread.
+        let error = unsafe { check_chars_options() };
+        if error.is_null() {
+            return true;
+        }
+
+        // SAFETY: The native checker returned a readable NUL-terminated error message.
+        unsafe { cellwidths_report_option_error(error) };
+        false
+    });
+    if installed {
+        // SAFETY: The dispatcher provides initialized window state on the editor thread.
+        unsafe { cellwidths_redraw() };
     }
 }

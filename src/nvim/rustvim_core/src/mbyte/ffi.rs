@@ -38,13 +38,7 @@ use super::latin::Converter as LatinConverter;
 use super::printability;
 use super::punctuation;
 use super::width::WidthOptions;
-use super::width::WidthOverrides;
-use super::width::WidthOverridesError;
-use super::width::WidthRange;
-use super::width::WidthRangeInputError;
-use crate::context::registered_context;
 use crate::defines::CVimString;
-use crate::eval::ffi::NativeList;
 use crate::pos::LineNum;
 use crate::pos::MAX_COL_NUM;
 use crate::pos::Pos;
@@ -112,14 +106,6 @@ unsafe extern "C" {
     /// The source must be non-null and readable for len bytes.
     fn xmemdupz(data: *const libc::c_void, len: usize) -> *mut libc::c_void;
 
-    /// Emits the corresponding error for an invalid cell width list item.
-    ///
-    /// # Safety
-    /// Call on the editor thread with one of E1109, E1110, E1111, E1112, or E1114.
-    fn cellwidths_report_input_error(error: libc::c_int, item: libc::c_int);
-
-    /// Reports the offending start of an overlapping cell width range.
-    fn cellwidths_report_overlap(start: i64);
 }
 
 /// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
@@ -298,26 +284,6 @@ pub unsafe extern "C" fn rustvim_unescape_multibyte(
         *input = start.add(key.consumed);
     }
     output
-}
-
-/// Opaque handle for C's listitem_T, used as a cursor by the native reader.
-#[repr(C)]
-pub struct NativeListItem {
-    /// Keeps the native layout private.
-    _private: [u8; 0],
-}
-
-/// C ABI of one CellWidthRow from mbyte.h.
-#[repr(C)]
-pub struct NativeCellWidthRow {
-    /// Current native list item, retained only to advance the iterator.
-    item: *const NativeListItem,
-    /// Up to three expected values and one extra numeric item.
-    numbers: [i64; 4],
-    /// Number of initialized values belonging to the numeric prefix.
-    count: usize,
-    /// Whether the outer item holds a non-null list.
-    is_list: bool,
 }
 
 /// Copies native width settings for a synchronous editor-thread operation.
@@ -1095,63 +1061,6 @@ unsafe fn with_native_conversion<R>(
         })
         .ok()
         .map(|result| use_output(&result.bytes, result.unconverted))
-}
-
-/// Checks each Vimscript item before installing a candidate width table.
-///
-/// # Safety
-/// The caller must run on the editor thread and keep `list` live and immutable
-/// for the `length` items in the call. `read_row` must return the first item
-/// for a null prior item, and advance one item otherwise. Its row must contain
-/// an item pointer into `list` and at most four leading numbers. The native
-/// `check_options` callback must report any option error and return false.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rustvim_cellwidths_update(
-    list: *const NativeList,
-    length: libc::c_int,
-    read_row: unsafe extern "C" fn(*const NativeList, *const NativeListItem) -> NativeCellWidthRow,
-    check_options: unsafe extern "C" fn() -> bool,
-) -> bool {
-    let capacity = usize::try_from(length).expect("native list length is nonnegative");
-    let mut ranges = Vec::with_capacity(capacity);
-    let mut previous = std::ptr::null();
-    for index in 0..length {
-        // SAFETY: Each call reads the next item in the caller's live list.
-        let row = unsafe { read_row(list, previous) };
-        previous = row.item;
-        let error = if row.is_list {
-            match WidthRange::from_numbers(&row.numbers[..row.count]) {
-                Ok(range) => {
-                    ranges.push(range);
-                    continue;
-                }
-                Err(WidthRangeInputError::NumberCount) => 1110,
-                Err(WidthRangeInputError::ReversedRange) => 1111,
-                Err(WidthRangeInputError::InvalidWidth) => 1112,
-                Err(WidthRangeInputError::AsciiStart) => 1114,
-            }
-        } else {
-            1109
-        };
-        // SAFETY: The caller is on the editor thread and the error is supported.
-        unsafe { cellwidths_report_input_error(error, index) };
-        return false;
-    }
-    let replacement = match WidthOverrides::try_from(ranges) {
-        Ok(replacement) => replacement,
-        Err(WidthOverridesError::Overlap { start }) => {
-            let start = i64::try_from(start).expect("native endpoint fits varnumber_T");
-            // SAFETY: The editor thread can report the native error. No width
-            // table lock is held and start came from a validated Vimscript number.
-            unsafe { cellwidths_report_overlap(start) };
-            return false;
-        }
-        Err(error) => unreachable!("validated width ranges: {error}"),
-    };
-    registered_context().update_cell_widths(replacement, || {
-        // SAFETY: The caller supplies a check that can run on the editor thread.
-        unsafe { check_options() }
-    })
 }
 
 /// Converts a semantic word group to the number used by C callers.

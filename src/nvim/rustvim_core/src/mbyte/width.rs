@@ -166,7 +166,7 @@ pub enum WidthOverridesError {
 
 /// An invalid numeric prefix in a setcellwidths() list item.
 #[derive(Debug, Eq, PartialEq, thiserror::Error)]
-pub(super) enum WidthRangeInputError {
+pub(crate) enum WidthRangeInputError {
     /// The numeric prefix has fewer or more than three fields.
     #[error("cell width range requires three numbers")]
     NumberCount,
@@ -215,7 +215,7 @@ impl WidthRange {
     /// # Errors
     /// Reports the first field error in list order before checking for extra
     /// numbers, preserving the native validation order.
-    pub(super) fn from_numbers(numbers: &[i64]) -> Result<Self, WidthRangeInputError> {
+    pub(crate) fn from_numbers(numbers: &[i64]) -> Result<Self, WidthRangeInputError> {
         use WidthRangeInputError::*;
 
         let &first = numbers.first().ok_or(NumberCount)?;
