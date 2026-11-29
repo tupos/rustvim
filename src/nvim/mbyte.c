@@ -28,7 +28,6 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdlib.h>
-#include <uv.h>
 #include <wctype.h>
 
 #include "auto/config.h"
@@ -52,7 +51,6 @@
 #include "nvim/mbyte.h"
 #include "nvim/mbyte_defs.h"
 #include "nvim/memline.h"
-#include "nvim/memory.h"
 #include "nvim/message.h"
 #include "nvim/move.h"
 #include "nvim/option_vars.h"
@@ -173,96 +171,6 @@ int rustvim_locale_case(int c, bool upper, bool wide)
   }
   return upper ? TOUPPER_LOC(c) : TOLOWER_LOC(c);
 }
-
-#ifdef MSWIN
-# ifndef CP_UTF8
-#  define CP_UTF8 65001  // magic number from winnls.h
-# endif
-
-/// Converts string from UTF-8 to UTF-16.
-///
-/// @param utf8  UTF-8 string.
-/// @param utf8len  Length of `utf8`. May be -1 if `utf8` is NUL-terminated.
-/// @param utf16[out,allocated]  NUL-terminated UTF-16 string, or NULL on error
-/// @return 0 on success, or libuv error code
-int utf8_to_utf16(const char *utf8, int utf8len, wchar_t **utf16)
-  FUNC_ATTR_NONNULL_ALL
-{
-  // Compute the length needed for the converted UTF-16 string.
-  int bufsize = MultiByteToWideChar(CP_UTF8,
-                                    0,     // dwFlags: must be 0 for UTF-8
-                                    utf8,  // -1: process up to NUL
-                                    utf8len,
-                                    NULL,
-                                    0);    // 0: get length, don't convert
-  if (bufsize == 0) {
-    *utf16 = NULL;
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  // Allocate the destination buffer adding an extra byte for the terminating
-  // NULL. If `utf8len` is not -1 MultiByteToWideChar will not add it, so
-  // we do it ourselves always, just in case.
-  *utf16 = xmalloc(sizeof(wchar_t) * (bufsize + 1));
-
-  // Convert to UTF-16.
-  bufsize = MultiByteToWideChar(CP_UTF8, 0, utf8, utf8len, *utf16, bufsize);
-  if (bufsize == 0) {
-    XFREE_CLEAR(*utf16);
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  (*utf16)[bufsize] = L'\0';
-  return 0;
-}
-
-/// Converts string from UTF-16 to UTF-8.
-///
-/// @param utf16  UTF-16 string.
-/// @param utf16len  Length of `utf16`. May be -1 if `utf16` is NUL-terminated.
-/// @param utf8[out,allocated]  NUL-terminated UTF-8 string, or NULL on error
-/// @return 0 on success, or libuv error code
-int utf16_to_utf8(const wchar_t *utf16, int utf16len, char **utf8)
-  FUNC_ATTR_NONNULL_ALL
-{
-  // Compute the space needed for the converted UTF-8 string.
-  DWORD bufsize = WideCharToMultiByte(CP_UTF8,
-                                      0,
-                                      utf16,
-                                      utf16len,
-                                      NULL,
-                                      0,
-                                      NULL,
-                                      NULL);
-  if (bufsize == 0) {
-    *utf8 = NULL;
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  // Allocate the destination buffer adding an extra byte for the terminating
-  // NULL. If `utf16len` is not -1 WideCharToMultiByte will not add it, so
-  // we do it ourselves always, just in case.
-  *utf8 = xmalloc(bufsize + 1);
-
-  // Convert to UTF-8.
-  bufsize = WideCharToMultiByte(CP_UTF8,
-                                0,
-                                utf16,
-                                utf16len,
-                                *utf8,
-                                bufsize,
-                                NULL,
-                                NULL);
-  if (bufsize == 0) {
-    XFREE_CLEAR(*utf8);
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  (*utf8)[bufsize] = NUL;
-  return 0;
-}
-
-#endif
 
 /// Borrows a line and its byte count for the duration of one search step.
 static String illegal_search_line(linenr_T lnum)

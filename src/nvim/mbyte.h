@@ -2,6 +2,7 @@
 
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>  // IWYU pragma: keep
 #include <uv.h>  // IWYU pragma: keep
@@ -21,6 +22,17 @@
 
 #include "mbyte.h.generated.h"
 #include "mbyte.h.inline.generated.h"
+
+#ifdef MSWIN
+/// Converts UTF-8 to UTF-16. With length -1, includes the input NUL.
+/// Returns zero and a NUL-terminated buffer to xfree(), or a libuv error and NULL.
+EXTERN_EXPORT(int, utf8_to_utf16)(const char *utf8, int utf8len, wchar_t **utf16)
+  REAL_FATTR_NONNULL_ALL;
+/// Converts UTF-16 to UTF-8. With length -1, includes the input NUL.
+/// Returns zero and a NUL-terminated buffer to xfree(), or a libuv error and NULL.
+EXTERN_EXPORT(int, utf16_to_utf8)(const wchar_t *utf16, int utf16len, char **utf8)
+  REAL_FATTR_NONNULL_ALL;
+#endif
 
 /// Returns the byte length of Neovim's extended UTF-8 representation.
 DLLEXPORT int utf_char2len(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;

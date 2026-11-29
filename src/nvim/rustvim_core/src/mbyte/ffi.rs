@@ -3,6 +3,8 @@
 pub(super) mod codepoints;
 pub(super) mod graphemes;
 mod iconv;
+#[cfg(windows)]
+mod utf;
 
 use std::borrow::Cow;
 use std::cmp::Ordering;

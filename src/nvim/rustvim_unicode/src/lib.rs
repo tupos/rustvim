@@ -14,6 +14,8 @@ pub mod indexing;
 pub mod latin;
 /// Shared lookup structure for generated Unicode property blocks.
 mod tables;
+/// Conversion between UTF-8 and UTF-16.
+pub mod utf;
 /// Intrinsic Unicode cell widths and East Asian ambiguity.
 pub mod width;
 /// Generated word classes for Unicode scalars.
