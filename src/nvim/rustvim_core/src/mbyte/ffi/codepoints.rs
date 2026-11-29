@@ -116,6 +116,30 @@ unsafe fn decode_pointer(input: *const u8, limit: usize) -> Result<DecodedCodepo
     decode(bytes)
 }
 
+/// Builds a C lookup table from the decoder's lead-byte widths.
+const fn lead_byte_widths(invalid_width: u8) -> [u8; 256] {
+    let mut widths = [invalid_width; 256];
+    let mut index = 0;
+    while index < widths.len() {
+        if let Ok(width) = sequence_len(index as u8) {
+            assert!(width <= u8::MAX as usize);
+            widths[index] = width as u8;
+        }
+        index += 1;
+    }
+    widths
+}
+
+/// Lead-byte widths for C callers that advance one byte over an invalid lead.
+// SAFETY: This replaces the C definition of the read-only 256-byte array.
+#[unsafe(export_name = "utf8len_tab")]
+pub static UTF8_LEAD_BYTE_WIDTHS: [u8; 256] = lead_byte_widths(1);
+
+/// Lead-byte widths for C callers that use zero to identify invalid leads.
+// SAFETY: This replaces the C definition of the read-only 256-byte array.
+#[unsafe(export_name = "utf8len_tab_zero")]
+pub static UTF8_LEAD_BYTE_WIDTHS_OR_ZERO: [u8; 256] = lead_byte_widths(0);
+
 /// Returns the lead-byte width through Neovim's existing C ABI.
 ///
 /// Invalid leading bytes and integers outside the byte range return one.
@@ -415,6 +439,8 @@ pub unsafe extern "C" fn utf_valid_string(input: *const c_char, end: *const c_ch
 #[cfg(test)]
 mod tests {
     use super::CharBoundsOff;
+    use super::UTF8_LEAD_BYTE_WIDTHS;
+    use super::UTF8_LEAD_BYTE_WIDTHS_OR_ZERO;
     use super::c_int;
     use super::codepoint_bounds;
     use super::encoded_len;
@@ -474,6 +500,33 @@ mod tests {
         let written = unsafe { utf_char2bytes(0x400_0000, output.as_mut_ptr().add(1).cast()) };
         assert_eq!(written, 6);
         assert_eq!(output, [0xa5, 0xfc, 0x84, 0x80, 0x80, 0x80, 0x80, 0xa5]);
+    }
+
+    /// Checks both exported tables against the original C byte ranges.
+    #[test]
+    fn lead_byte_tables_preserve_c_values() {
+        for byte in u8::MIN..=u8::MAX {
+            let width = match byte {
+                0x00..=0x7f => 1,
+                0xc0..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0..=0xf7 => 4,
+                0xf8..=0xfb => 5,
+                0xfc..=0xfd => 6,
+                _ => 0,
+            };
+
+            let index = usize::from(byte);
+            assert_eq!(
+                UTF8_LEAD_BYTE_WIDTHS_OR_ZERO[index], width,
+                "leading byte {byte:#04x}"
+            );
+            assert_eq!(
+                UTF8_LEAD_BYTE_WIDTHS[index],
+                width.max(1),
+                "leading byte {byte:#04x}"
+            );
+        }
     }
 
     /// Checks NUL and illegal lead bytes through the public C entry points.
