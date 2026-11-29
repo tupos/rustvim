@@ -217,6 +217,11 @@ DLLEXPORT bool utf_printable(int c) REAL_FATTR_CONST;
 /// Reads the required prefix; malformed bases retain one-byte recovery.
 DLLEXPORT bool utf_ambiguous_width(const char *p) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 
+/// Returns the word class of a codepoint using the current buffer's 'iskeyword'.
+EXTERN_EXPORT(int, utf_class)(int c) REAL_FATTR_PURE;
+/// Returns the word class at p using the current buffer's 'iskeyword'.
+EXTERN_EXPORT(int, mb_get_class)(const char *p) REAL_FATTR_PURE;
+
 /// Returns Neovim's word class using the supplied buffer keyword bitmap.
 /// Negative values are punctuation; non-scalar positive values are ordinary words.
 /// chartab is read only for Latin-1 values other than NUL, tab, space, and NBSP.

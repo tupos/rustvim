@@ -147,6 +147,25 @@ fn word_class_for_codepoint(value: i32, is_keyword: impl FnOnce(u8) -> bool) -> 
     }
 }
 
+/// Classifies the leading sequence, falling back to its first raw byte on a decoding error.
+/// An empty prefix has the blank class.
+fn word_class_for_prefix(input: &[u8], is_keyword: impl FnOnce(u8) -> bool) -> WordClass {
+    let Some((&first, remaining)) = input.split_first() else {
+        return WordClass::Blank;
+    };
+    if remaining.is_empty() {
+        return word_class_for_byte(first, is_keyword);
+    }
+
+    match decode(input) {
+        Ok(decoded) => {
+            let value = i32::try_from(decoded.value).expect("Neovim codepoints fit in i32");
+            word_class_for_codepoint(value, is_keyword)
+        }
+        Err(_) => word_class_for_byte(first, is_keyword),
+    }
+}
+
 /// Measures a decoded value using the Rust width policy and active overrides.
 ///
 /// The supplied options are copied values from the native editor.

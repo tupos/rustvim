@@ -85,17 +85,6 @@ int bomb_size(void)
   return curbuf->b_p_bomb && !curbuf->b_p_bin ? rustvim_bom_size(curbuf->b_p_fenc) : 0;
 }
 
-/// Get class of pointer:
-/// 0 for blank or NUL
-/// 1 for punctuation
-/// 2 for an alphanumeric word character
-/// >2 for other word characters, including CJK and emoji
-int mb_get_class(const char *p)
-  FUNC_ATTR_PURE
-{
-  return mb_get_class_tab(p, curbuf->b_chartab);
-}
-
 /// Exposes cluster width and screen-character encoding to the native tests.
 schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
 {
@@ -104,16 +93,6 @@ schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
   *firstc = ci.chr.value;
   *cells = cli.cells;
   return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
-}
-
-// Get class of a Unicode character.
-// 0: white space
-// 1: punctuation
-// 2 or bigger: some class of word character.
-int utf_class(const int c)
-  FUNC_ATTR_PURE
-{
-  return utf_class_tab(c, curbuf->b_chartab);
 }
 
 /// Applies the platform's narrow or wide locale case mapping.

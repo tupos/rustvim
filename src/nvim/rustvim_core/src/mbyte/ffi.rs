@@ -18,7 +18,7 @@ use rustvim_unicode::decoding::sequence_len;
 use rustvim_unicode::latin::LatinEncoding;
 use rustvim_unicode::words::WordClass;
 
-use self::codepoints::utf_ptr2char;
+use self::codepoints::read_prefix;
 use super::Conversion;
 use super::case::CaseDirection;
 use super::case::CaseMap;
@@ -69,6 +69,12 @@ unsafe extern "C" {
     /// Call on the editor thread and use the result before any further locale
     /// or environment lookup. The locale and environment must remain stable.
     fn os_get_locale_encoding() -> *const libc::c_char;
+
+    /// Tests a character's keyword membership in the current buffer.
+    ///
+    /// # Safety
+    /// Call on the editor thread while the current buffer is valid.
+    fn vim_iswordc(value: libc::c_int) -> bool;
 
     /// C-owned Arabic-shaping setting.
     static mut p_arshape: libc::c_int;
@@ -1229,6 +1235,37 @@ unsafe fn keyword_contains(chartab: *const u64, byte: u8) -> bool {
     word & (1_u64 << (byte % 64)) != 0
 }
 
+/// Classifies a codepoint using the current buffer's keyword membership.
+///
+/// # Safety
+/// Call on the editor thread while the current buffer is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn utf_class(codepoint: libc::c_int) -> libc::c_int {
+    native_word_class(super::word_class_for_codepoint(codepoint, |byte| {
+        // SAFETY: The caller guarantees a valid current buffer on the editor thread.
+        unsafe { vim_iswordc(libc::c_int::from(byte)) }
+    }))
+}
+
+/// Classifies the first sequence or single byte using the current buffer.
+///
+/// # Safety
+/// Call on the editor thread while the current buffer is valid. Input must expose
+/// the first byte and, for a multibyte lead, the sequence through its last byte
+/// or first invalid continuation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_get_class(input: *const libc::c_char) -> libc::c_int {
+    let input = input.cast::<u8>();
+    // SAFETY: The caller guarantees the first byte is readable.
+    let width = sequence_len(unsafe { input.read() }).unwrap_or(1);
+    // SAFETY: The readable prefix ends at this width or the first invalid continuation.
+    let bytes = unsafe { read_prefix(input, width) };
+    native_word_class(super::word_class_for_prefix(bytes, |byte| {
+        // SAFETY: The caller guarantees a valid current buffer on the editor thread.
+        unsafe { vim_iswordc(libc::c_int::from(byte)) }
+    }))
+}
+
 /// Classifies a native codepoint using the supplied keyword bitmap.
 ///
 /// # Safety
@@ -1257,15 +1294,13 @@ pub unsafe extern "C" fn mb_get_class_tab(
     input: *const libc::c_char,
     chartab: *const u64,
 ) -> libc::c_int {
-    // SAFETY: The first byte is readable under the caller's contract.
-    let first = unsafe { input.cast::<u8>().read() };
-    if sequence_len(first).is_ok_and(|width| width > 1) {
-        // SAFETY: The caller provides the readable sequence prefix and bitmap
-        // required by the decoded value.
-        return unsafe { utf_class_tab(utf_ptr2char(input), chartab) };
-    }
-    native_word_class(super::word_class_for_byte(first, |byte| {
-        // SAFETY: Bytes reaching this closure require a readable bitmap.
+    let input = input.cast::<u8>();
+    // SAFETY: The caller guarantees the first byte is readable.
+    let width = sequence_len(unsafe { input.read() }).unwrap_or(1);
+    // SAFETY: The readable prefix ends at this width or the first invalid continuation.
+    let bytes = unsafe { read_prefix(input, width) };
+    native_word_class(super::word_class_for_prefix(bytes, |byte| {
+        // SAFETY: Keyword membership requires a readable bitmap under the caller's contract.
         unsafe { keyword_contains(chartab, byte) }
     }))
 }
