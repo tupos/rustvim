@@ -10,8 +10,7 @@ local lib = t.cimport(
   './src/nvim/mbyte.h',
   './src/nvim/charset.h',
   './src/nvim/grid.h',
-  './src/nvim/option_vars.h',
-  './test/unit/fixtures/mbyte_test.h'
+  './src/nvim/option_vars.h'
 )
 
 describe('mbyte', function()
@@ -130,20 +129,6 @@ describe('mbyte', function()
         end
       end
       lib.dy_escape_width = previous
-    end)
-  end)
-
-  describe('utf_ptr2CharInfo_len', function()
-    itp('uses invalid-lead lookahead only within the byte limit', function()
-      local function decode(input, size)
-        local result = lib.ut_utf_ptr2_char_info_len(input, size)
-        return { result.value, result.len }
-      end
-
-      local input = ffi.new('char[2]', { 0x80, 0x80 })
-      eq({ -1, 1 }, decode(input, 1))
-      eq({ -2147483648 + 0x2080, 1 }, decode(input, 2))
-      eq({ -1, 1 }, decode(ffi.new('char[1]', { 0x80 }), 1))
     end)
   end)
 

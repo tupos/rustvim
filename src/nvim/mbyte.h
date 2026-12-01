@@ -269,6 +269,9 @@ DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;
 DLLEXPORT ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
   REAL_FATTR_NONNULL_ARG(2);
 
+/// Measures one cluster in a positive byte count and subtracts its bytes from size.
+ClusterInfo rustvim_cluster_info_len(const char *text, int *size) REAL_FATTR_NONNULL_ALL;
+
 /// Measures one cluster, including ASCII escape widths and a leading NUL.
 DLLEXPORT int ptr2cells(const char *p);
 /// Measures one cluster; every raw ASCII byte occupies one cell.
@@ -328,36 +331,4 @@ static inline StrCharInfo utf_ptr2StrCharInfo(const char *ptr)
   FUNC_ATTR_NONNULL_ALL FUNC_ATTR_ALWAYS_INLINE FUNC_ATTR_PURE
 {
   return (StrCharInfo){ .ptr = ptr, .chr = utf_ptr2CharInfo(ptr) };
-}
-
-static inline CharInfo utf_ptr2CharInfo_len(char const *const p_in, int size)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_PURE FUNC_ATTR_WARN_UNUSED_RESULT FUNC_ATTR_ALWAYS_INLINE
-{
-  uint8_t const *const p = (uint8_t const *)p_in;
-  assert(size >= 0);
-  if (size == 0) {
-    return (CharInfo){ .value = -1, .len = 1 };
-  }
-
-  uint8_t const first = *p;
-  if (first < 0x80) {
-    return (CharInfo){ .value = first, .len = 1 };
-  } else {
-    int len = utf8len_tab[first];
-    // The decoder needs a second byte even for an invalid lead of width one.
-    if (size < 2 || len > size) {
-      return (CharInfo){ .value = -1, .len = 1 };
-    }
-    int32_t const code_point = utf_ptr2CharInfo_impl(p, (uintptr_t)len);
-    if (code_point < 0) {
-      len = 1;
-    }
-    return (CharInfo){ .value = code_point, .len = len };
-  }
-}
-
-static inline StrCharInfo utf_ptr2StrCharInfo_len(const char *ptr, int size)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_ALWAYS_INLINE FUNC_ATTR_PURE
-{
-  return (StrCharInfo){ .ptr = ptr, .chr = utf_ptr2CharInfo_len(ptr, size) };
 }

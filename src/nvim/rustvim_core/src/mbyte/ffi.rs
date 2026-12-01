@@ -1407,28 +1407,43 @@ pub unsafe extern "C" fn utf_cluster_info_len(
     remaining: *mut libc::c_int,
 ) -> NativeClusterInfo {
     // SAFETY: The caller supplies aligned, readable remaining-count storage.
+    assert!(current.chr.len > 0 && current.chr.len <= unsafe { *remaining });
+    // SAFETY: The caller supplies the input span, count, and stable settings.
+    unsafe { rustvim_cluster_info_len(current.ptr, remaining) }
+}
+
+/// Measures the first cluster and deducts its byte length from the native count.
+///
+/// # Safety
+///
+/// `text` must be non-null and reference the positive count at `remaining`
+/// of readable, immutable bytes in one allocation. `remaining` must be aligned,
+/// readable, exclusively writable, and disjoint from the input. Native display
+/// settings must be initialized and stable during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_cluster_info_len(
+    text: *const libc::c_char,
+    remaining: *mut libc::c_int,
+) -> NativeClusterInfo {
+    // SAFETY: The caller supplies aligned, readable remaining-count storage.
     let available =
         usize::try_from(unsafe { *remaining }).expect("a positive byte count is required");
-    let first_len =
-        usize::try_from(current.chr.len).expect("the first character has a positive length");
-    assert!(first_len > 0 && first_len <= available);
+    assert!(available > 0);
     // SAFETY: The caller retains this entire counted span as immutable input.
-    let input = unsafe { std::slice::from_raw_parts(current.ptr.cast::<u8>(), available) };
+    let input = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), available) };
     let cluster = cluster_info(
         input,
         display_options(crate::grid::MAX_SCHAR_SIZE - 1),
         codepoint_properties,
     )
     .expect("the counted input contains a first character");
-    let next = NativeCharInfo::from_bytes(&input[cluster.len..]);
-    // SAFETY: The cluster length stays within the counted allocation, including its end.
-    let next_ptr = unsafe { current.ptr.add(cluster.len) };
+    let tail = &input[cluster.len..];
     // SAFETY: The caller grants exclusive writable access; the result fits the original count.
-    unsafe { *remaining = (available - cluster.len) as libc::c_int };
+    unsafe { *remaining = tail.len() as libc::c_int };
     NativeClusterInfo {
         next: NativeStrCharInfo {
-            ptr: next_ptr,
-            chr: next,
+            ptr: text.wrapping_add(cluster.len),
+            chr: NativeCharInfo::from_bytes(tail),
         },
         cells: libc::c_int::try_from(cluster.cells).expect("native display widths fit in a C int"),
         first_compose: cluster.first_compose,
@@ -2300,6 +2315,16 @@ mod tests {
         assert_eq!(result.next.ptr, current.ptr.wrapping_add(1));
         assert_eq!((result.next.chr.value, result.next.chr.len), (-1, 1));
         assert_eq!((result.cells, result.first_compose), (1, false));
+
+        let invalid = result.next.ptr;
+        // SAFETY: Only the final malformed byte is readable before the protected page.
+        // The count is writable and the same native settings remain stable.
+        let result = unsafe { super::rustvim_cluster_info_len(invalid, &mut remaining) };
+        assert_eq!(remaining, 0);
+        assert_eq!(result.next.ptr, invalid.wrapping_add(1));
+        assert_eq!((result.next.chr.value, result.next.chr.len), (-1, 1));
+        assert_eq!((result.cells, result.first_compose), (4, false));
+
         for (input, consumed, next_value, cells, counted_cells, terminated_cells) in [
             (b"ax".as_slice(), 1, i32::from(b'x'), 1, 2, None),
             (b"a\xe2\0", 1, -1, 1, 7, Some(5)),
