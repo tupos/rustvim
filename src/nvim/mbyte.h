@@ -282,10 +282,6 @@ DLLEXPORT int mb_string2cells(const char *str) REAL_FATTR_PURE REAL_FATTR_NONNUL
 DLLEXPORT int mb_string2cells_len(const char *str, size_t size)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ARG(1);
 
-enum {
-  kInvalidByteCells = 4,
-};
-
 // Return byte length of character that starts with byte "b".
 // Returns 1 for a single-byte character.
 // MB_BYTE2LEN_CHECK() can be used to count a special key as one byte.
