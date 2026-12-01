@@ -7,6 +7,7 @@ use libc::c_int;
 use libc::c_void;
 
 use crate::context::registered_context;
+use crate::mbyte::mb_get_class;
 use crate::mbyte::width::WidthOverrides;
 use crate::mbyte::width::WidthOverridesError;
 use crate::mbyte::width::WidthRange;
@@ -78,6 +79,21 @@ pub(crate) union EvalFuncData {
 
 #[link(name = "nvim")]
 unsafe extern "C" {
+    /// Borrows a string argument and reports E1174 on a type mismatch.
+    /// A valid null string returns a null pointer.
+    ///
+    /// # Safety
+    /// Args must expose a readable native argument at idx. Call on the editor
+    /// thread. A borrowed string remains valid while the argument remains live
+    /// and unchanged.
+    fn tv_get_string_arg(args: *const NativeTypval, idx: c_int) -> *const c_char;
+
+    /// Writes a number to the native builtin result.
+    ///
+    /// # Safety
+    /// Rettv must be an exclusive writable return slot initialized as VAR_NUMBER.
+    fn tv_set_number_ret(rettv: *mut NativeTypval, number: i64);
+
     /// Validates the first setter argument and reports E714 on failure.
     ///
     /// # Safety
@@ -141,6 +157,29 @@ unsafe extern "C" {
     /// # Safety
     /// Both lists must be live. The destination must be writable on the editor thread.
     fn tv_list_append_list(list: *mut NativeList, entry: *mut NativeList);
+}
+
+/// Returns the class of the first character using the current buffer.
+///
+/// # Safety
+/// Call on the editor thread with a valid current buffer. The dispatcher must
+/// supply a live first argument and an exclusive writable numeric return slot.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn f_charclass(
+    args: *mut NativeTypval,
+    rettv: *mut NativeTypval,
+    _data: EvalFuncData,
+) {
+    // SAFETY: The dispatcher supplies the readable first argument.
+    let text = unsafe { tv_get_string_arg(args, 0) };
+    if text.is_null() {
+        return;
+    }
+
+    // SAFETY: The string stays NUL-terminated and the current buffer is valid.
+    let class = unsafe { mb_get_class(text) };
+    // SAFETY: The dispatcher supplies the exclusive numeric return slot.
+    unsafe { tv_set_number_ret(rettv, i64::from(class)) };
 }
 
 /// Returns the active cell width overrides as a Vimscript list.

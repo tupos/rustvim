@@ -259,12 +259,3 @@ void cellwidths_redraw(void)
   changed_window_setting_all();
   redraw_all_later(UPD_NOT_VALID);
 }
-
-void f_charclass(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
-{
-  if (tv_check_for_string_arg(argvars, 0) == FAIL
-      || argvars[0].vval.v_string == NULL) {
-    return;
-  }
-  rettv->vval.v_number = mb_get_class(argvars[0].vval.v_string);
-}

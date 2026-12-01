@@ -29,6 +29,8 @@ typedef struct {
   EvalFuncData data;  ///< Userdata for function implementation.
 } EvalFuncDef;
 
+/// Returns the class of the first character in a string.
+EXTERN_EXPORT(void, f_charclass)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 /// Returns the active cell width overrides.
 EXTERN_EXPORT(void, f_getcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 /// Installs the supplied cell width overrides.

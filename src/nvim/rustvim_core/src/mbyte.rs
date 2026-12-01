@@ -31,6 +31,7 @@ pub(crate) use self::clusters::DisplayOptions;
 use self::encoding_names::EncodingKind;
 pub(crate) use self::ffi::codepoint_properties;
 pub(crate) use self::ffi::display_options;
+pub(crate) use self::ffi::mb_get_class;
 use self::latin::Converter as LatinConverter;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;

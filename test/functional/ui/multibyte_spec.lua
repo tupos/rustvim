@@ -49,6 +49,12 @@ describe('multibyte rendering', function()
     end
   end)
 
+  it('charclass handles empty, null, and non-string arguments', function()
+    eq(0, fn.charclass(''))
+    eq(0, fn.eval('charclass(v:_null_string)'))
+    t.matches('E1174: String required for argument 1', t.pcall_err(fn.charclass, 42))
+  end)
+
   it('word motions distinguish script groups and emoji', function()
     api.nvim_buf_set_lines(0, 0, -1, true, { 'abcあア漢😀xyz' })
     feed('gg0')
