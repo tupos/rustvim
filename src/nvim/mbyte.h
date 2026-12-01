@@ -372,7 +372,8 @@ static inline CharInfo utf_ptr2CharInfo_len(char const *const p_in, int size)
     return (CharInfo){ .value = first, .len = 1 };
   } else {
     int len = utf8len_tab[first];
-    if (len > size) {
+    // The decoder needs a second byte even for an invalid lead of width one.
+    if (size < 2 || len > size) {
       return (CharInfo){ .value = -1, .len = 1 };
     }
     int32_t const code_point = utf_ptr2CharInfo_impl(p, (uintptr_t)len);
