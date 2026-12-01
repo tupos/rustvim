@@ -8,6 +8,7 @@
 #include "nvim/api/private/helpers.h"
 #include "nvim/api/win_config.h"
 #include "nvim/ascii_defs.h"
+#include "nvim/assert_defs.h"
 #include "nvim/autocmd.h"
 #include "nvim/buffer_defs.h"
 #include "nvim/charset.h"
@@ -97,6 +98,8 @@ static char SHM_ALL[] = { kShmRo, kShmMod, kShmLines,
 /// option values.
 void didset_string_options(void)
 {
+  STATIC_ASSERT(kOptCmpFlagInternal == 0x01 && kOptCmpFlagKeepascii == 0x02,
+                "Rust and C casemap flag values must agree");
   check_str_opt(kOptCasemap, NULL, NULL);
   check_str_opt(kOptBackupcopy, NULL, NULL);
   check_str_opt(kOptBelloff, NULL, NULL);

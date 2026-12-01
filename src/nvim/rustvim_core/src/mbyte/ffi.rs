@@ -43,17 +43,45 @@ use crate::pos::LineNum;
 use crate::pos::MAX_COL_NUM;
 use crate::pos::Pos;
 
+// wint_t follows the platform C runtime's wide-character ABI.
+#[cfg(windows)]
+type Wint = libc::c_ushort;
+#[cfg(any(
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "emscripten",
+    target_os = "hurd",
+    target_os = "linux",
+))]
+type Wint = libc::c_uint;
+#[cfg(not(any(
+    windows,
+    target_os = "android",
+    target_os = "cygwin",
+    target_os = "emscripten",
+    target_os = "hurd",
+    target_os = "linux",
+)))]
+type Wint = libc::c_int;
+
+unsafe extern "C" {
+    /// Maps a wide character to uppercase in the current locale.
+    ///
+    /// # Safety
+    /// The locale must stay stable and the value must be valid for towupper().
+    fn towupper(value: Wint) -> Wint;
+
+    /// Maps a wide character to lowercase in the current locale.
+    ///
+    /// # Safety
+    /// The locale must stay stable and the value must be valid for towlower().
+    fn towlower(value: Wint) -> Wint;
+}
+
 #[link(name = "nvim")]
 unsafe extern "C" {
     /// C-owned `'casemap'` option flags.
     static mut cmp_flags: libc::c_uint;
-
-    /// Uses the platform's locale-dependent byte or wide-character case mapping.
-    ///
-    /// # Safety
-    /// The editor locale must remain stable, and the value must satisfy the
-    /// native mapping's input requirements.
-    fn rustvim_locale_case(value: libc::c_int, upper: bool, wide: bool) -> libc::c_int;
 
     /// C-owned default file encoding set during startup.
     static mut fenc_default: *mut libc::c_char;
@@ -580,15 +608,16 @@ pub extern "C" fn utf_fold(value: libc::c_int) -> libc::c_int {
     map_case(value, fold)
 }
 
-/// Applies the current editor settings and delegates any locale conversion to C.
+/// Applies the current editor settings using the system locale when selected.
 ///
 /// # Safety
 /// Call on the editor thread with the option and locale stable. Values passed
 /// to a native locale conversion must satisfy that function's input contract.
+#[allow(clippy::unnecessary_cast, reason = "wint_t is c_int on some targets")]
 unsafe fn map_editor_case(value: libc::c_int, direction: CaseDirection) -> libc::c_int {
     // SAFETY: The editor thread owns changes to the option.
     let flags = unsafe { cmp_flags };
-    // These bits match the generated C option flags, checked in mbyte.c.
+    // These bits match the generated C option flags, checked in optionstr.c.
     let casemap = CaseMap {
         internal: flags & 0x01 != 0,
         keep_ascii: flags & 0x02 != 0,
@@ -597,11 +626,19 @@ unsafe fn map_editor_case(value: libc::c_int, direction: CaseDirection) -> libc:
     casemap.map(value, direction, |width| {
         // SAFETY: The caller guarantees a stable locale and valid input for its mapping.
         unsafe {
-            rustvim_locale_case(
-                value,
-                matches!(direction, CaseDirection::Upper),
-                matches!(width, LocaleWidth::Wide),
-            )
+            match (width, direction) {
+                (LocaleWidth::Byte, CaseDirection::Upper) => libc::toupper(value),
+                (LocaleWidth::Byte, CaseDirection::Lower) => libc::tolower(value),
+                (LocaleWidth::Wide, direction) => {
+                    // Preserve the native conversions through the platform's wint_t.
+                    let value = value as Wint;
+                    let mapped = match direction {
+                        CaseDirection::Upper => towupper(value),
+                        CaseDirection::Lower => towlower(value),
+                    };
+                    mapped as libc::c_int
+                }
+            }
         }
     })
 }

@@ -22,15 +22,12 @@
 /// Vim scripts may contain an ":scriptencoding" command. This has an effect
 /// for some commands, like ":menutrans".
 
-#include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
-#include <wctype.h>
 
 #include "auto/config.h"
 #include "nvim/arabic.h"
 #include "nvim/ascii_defs.h"
-#include "nvim/assert_defs.h"
 #include "nvim/buffer_defs.h"
 #include "nvim/charset.h"
 #include "nvim/cmdexpand_defs.h"
@@ -39,7 +36,6 @@
 #include "nvim/mbyte.h"
 #include "nvim/mbyte_defs.h"
 #include "nvim/message.h"
-#include "nvim/option_vars.h"
 #include "nvim/optionstr.h"
 #include "nvim/os/os.h"
 #include "nvim/strings.h"
@@ -49,17 +45,6 @@
 // uncrustify:off
 #include "mbyte.c.generated.h"
 // uncrustify:on
-
-/// Applies the platform's narrow or wide locale case mapping.
-int rustvim_locale_case(int c, bool upper, bool wide)
-{
-  STATIC_ASSERT(kOptCmpFlagInternal == 0x01 && kOptCmpFlagKeepascii == 0x02,
-                "Rust and C casemap flag values must agree");
-  if (wide) {
-    return (int)(upper ? towupper((wint_t)c) : towlower((wint_t)c));
-  }
-  return upper ? TOUPPER_LOC(c) : TOLOWER_LOC(c);
-}
 
 /// Try to unescape a multibyte character
 ///
