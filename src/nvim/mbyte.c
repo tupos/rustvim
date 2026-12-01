@@ -51,13 +51,6 @@
 #include "mbyte.c.generated.h"
 // uncrustify:on
 
-/// Returns the byte count of the current buffer's BOM.
-int bomb_size(void)
-  FUNC_ATTR_PURE
-{
-  return curbuf->b_p_bomb && !curbuf->b_p_bin ? rustvim_bom_size(curbuf->b_p_fenc) : 0;
-}
-
 /// Exposes cluster width and screen-character encoding to the native tests.
 schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
 {
