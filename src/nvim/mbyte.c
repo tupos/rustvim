@@ -22,11 +22,9 @@
 /// Vim scripts may contain an ":scriptencoding" command. This has an effect
 /// for some commands, like ":menutrans".
 
-#include <assert.h>
 #include <ctype.h>
 #include <limits.h>
 #include <stdbool.h>
-#include <stddef.h>
 #include <wctype.h>
 
 #include "auto/config.h"
@@ -36,20 +34,15 @@
 #include "nvim/buffer_defs.h"
 #include "nvim/charset.h"
 #include "nvim/cmdexpand_defs.h"
-#include "nvim/cursor.h"
 #include "nvim/globals.h"
 #include "nvim/grid.h"
-#include "nvim/input.h"
 #include "nvim/macros_defs.h"
-#include "nvim/mark.h"
 #include "nvim/mbyte.h"
 #include "nvim/mbyte_defs.h"
-#include "nvim/memline.h"
 #include "nvim/message.h"
 #include "nvim/option_vars.h"
 #include "nvim/optionstr.h"
 #include "nvim/os/os.h"
-#include "nvim/pos_defs.h"
 #include "nvim/strings.h"
 #include "nvim/types_defs.h"
 #include "nvim/vim_defs.h"
@@ -84,50 +77,6 @@ int rustvim_locale_case(int c, bool upper, bool wide)
     return (int)(upper ? towupper((wint_t)c) : towlower((wint_t)c));
   }
   return upper ? TOUPPER_LOC(c) : TOLOWER_LOC(c);
-}
-
-/// Borrows a line and its byte count for the duration of one search step.
-static String illegal_search_line(linenr_T lnum)
-{
-  const colnr_T len = ml_get_len(lnum);
-  assert(len >= 0);
-  return (String){ .data = ml_get(lnum), .size = (size_t)len };
-}
-
-// Find the next illegal byte sequence.
-void utf_find_illegal(void)
-{
-  const pos_T found = rustvim_find_illegal(curwin->w_cursor, curbuf->b_ml.ml_line_count,
-                                          p_enc, curbuf->b_p_fenc, illegal_search_line);
-  if (found.lnum == 0) {
-    beep_flush();
-    return;
-  }
-  curwin->w_cursor = found;
-  curwin->w_set_curswant = true;
-}
-
-// If the cursor moves on an trail byte, set the cursor on the lead byte.
-// Thus it moves left if necessary.
-void mb_adjust_cursor(void)
-{
-  mark_mb_adjustpos(curbuf, &curwin->w_cursor);
-}
-
-/// Checks and adjusts cursor column. Not mode-dependent.
-/// @see check_cursor_col
-///
-/// @param  win_  Places cursor on a valid column for this window.
-void mb_check_adjust_col(void *win_)
-{
-  win_T *win = (win_T *)win_;
-  if (win->w_cursor.col == 0) {
-    return;
-  }
-
-  const colnr_T len = ml_get_buf_len(win->w_buffer, win->w_cursor.lnum);
-  const char *line = ml_get_buf(win->w_buffer, win->w_cursor.lnum);
-  win->w_cursor = rustvim_adjust_cursor_columns(line, len, win->w_cursor);
 }
 
 /// Try to unescape a multibyte character
