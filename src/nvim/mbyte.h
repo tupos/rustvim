@@ -10,7 +10,6 @@
 #include "nvim/api/private/defs.h"
 #include "nvim/ascii_defs.h"
 #include "nvim/cmdexpand_defs.h"  // IWYU pragma: keep
-#include "nvim/eval/typval_defs.h"  // IWYU pragma: keep
 #include "nvim/func_attr.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mbyte_defs.h"  // IWYU pragma: keep
@@ -19,20 +18,6 @@
 #include "nvim/types_defs.h"  // IWYU pragma: keep
 
 #define GRAPHEME_STATE_INIT 0
-
-/// Borrowed list and item count for the setcellwidths() argument.
-typedef struct {
-  const list_T *list;  ///< NULL if argument validation failed.
-  int length;  ///< Number of items in the list.
-} CellWidthList;
-
-/// One setcellwidths() list item and its leading run of numbers.
-typedef struct {
-  const listitem_T *item;  ///< Current item, used to advance the list iterator.
-  varnumber_T numbers[4];  ///< At most three fields plus one extra number.
-  size_t count;  ///< Number of fields read.
-  bool is_list;  ///< The item is a non-null Vimscript list.
-} CellWidthRow;
 
 #include "mbyte.h.generated.h"
 #include "mbyte.h.inline.generated.h"
@@ -119,8 +104,6 @@ const char *rustvim_unescape_multibyte(const char **input, char *output)
 /// Returns one value's display width; ASCII and negative values occupy one cell.
 /// Unprintable non-ASCII values use four- or six-cell escapes.
 DLLEXPORT int utf_char2cells(int c) REAL_FATTR_PURE;
-/// Reports the first overlapping range found when preparing a replacement.
-DLLEXPORT void cellwidths_report_overlap(varnumber_T start);
 
 /// Folds one value only when its full Unicode fold contains one codepoint.
 /// Expanding folds, invalid codepoints, and legacy values remain unchanged.

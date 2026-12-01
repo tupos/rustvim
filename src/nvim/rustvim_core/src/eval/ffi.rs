@@ -45,7 +45,7 @@ struct NativeListItem {
     _private: [u8; 0],
 }
 
-/// C ABI of one CellWidthRow from mbyte.h.
+/// C ABI of one CellWidthRow from eval/funcs.h.
 #[repr(C)]
 struct NativeCellWidthRow {
     /// Current native list item, retained only to advance the iterator.

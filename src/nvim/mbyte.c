@@ -27,7 +27,6 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
-#include <stdlib.h>
 #include <wctype.h>
 
 #include "auto/config.h"
@@ -38,11 +37,6 @@
 #include "nvim/charset.h"
 #include "nvim/cmdexpand_defs.h"
 #include "nvim/cursor.h"
-#include "nvim/drawscreen.h"
-#include "nvim/errors.h"
-#include "nvim/eval/typval.h"
-#include "nvim/eval/typval_defs.h"
-#include "nvim/gettext_defs.h"
 #include "nvim/globals.h"
 #include "nvim/grid.h"
 #include "nvim/input.h"
@@ -52,7 +46,6 @@
 #include "nvim/mbyte_defs.h"
 #include "nvim/memline.h"
 #include "nvim/message.h"
-#include "nvim/move.h"
 #include "nvim/option_vars.h"
 #include "nvim/optionstr.h"
 #include "nvim/os/os.h"
@@ -64,19 +57,6 @@
 // uncrustify:off
 #include "mbyte.c.generated.h"
 // uncrustify:on
-
-static const char e_list_item_nr_is_not_list[]
-  = N_("E1109: List item %d is not a List");
-static const char e_list_item_nr_does_not_contain_3_numbers[]
-  = N_("E1110: List item %d does not contain 3 numbers");
-static const char e_list_item_nr_range_invalid[]
-  = N_("E1111: List item %d range invalid");
-static const char e_list_item_nr_cell_width_invalid[]
-  = N_("E1112: List item %d cell width invalid");
-static const char e_overlapping_ranges_for_nr[]
-  = N_("E1113: Overlapping ranges for 0x%lx");
-static const char e_only_values_of_0x80_and_higher_supported[]
-  = N_("E1114: Only values of 0x80 and higher supported");
 
 /// Returns the byte count of the current buffer's BOM.
 int bomb_size(void)
@@ -165,83 +145,4 @@ const char *mb_unescape(const char **const pp)
 {
   static char buf[5];
   return rustvim_unescape_multibyte(pp, buf);
-}
-
-void cellwidths_report_overlap(varnumber_T start)
-{
-  semsg(_(e_overlapping_ranges_for_nr), (size_t)start);
-}
-
-/// Reports an invalid setcellwidths() item using its existing Vimscript error.
-void cellwidths_report_input_error(int error, int item)
-{
-  switch (error) {
-  case 1109:
-    semsg(_(e_list_item_nr_is_not_list), item);
-    return;
-  case 1110:
-    semsg(_(e_list_item_nr_does_not_contain_3_numbers), item);
-    return;
-  case 1111:
-    semsg(_(e_list_item_nr_range_invalid), item);
-    return;
-  case 1112:
-    semsg(_(e_list_item_nr_cell_width_invalid), item);
-    return;
-  case 1114:
-    emsg(_(e_only_values_of_0x80_and_higher_supported));
-    return;
-  default:
-    abort();
-  }
-}
-
-/// Reads the next list item and up to four numbers before its first nonnumber.
-CellWidthRow cellwidths_read_row(const list_T *list, const listitem_T *previous)
-{
-  CellWidthRow row = {
-    .item = previous == NULL ? tv_list_first(list) : TV_LIST_ITEM_NEXT(list, previous),
-  };
-  const typval_T *const value = TV_LIST_ITEM_TV(row.item);
-  row.is_list = value->v_type == VAR_LIST && value->vval.v_list != NULL;
-  if (row.is_list) {
-    TV_LIST_ITER_CONST(value->vval.v_list, li, {
-      const typval_T *const number = TV_LIST_ITEM_TV(li);
-      if (number->v_type != VAR_NUMBER) {
-        break;
-      }
-      row.numbers[row.count++] = number->vval.v_number;
-      if (row.count == ARRAY_SIZE(row.numbers)) {
-        break;
-      }
-    });
-  }
-  return row;
-}
-
-/// Reads the setter's list argument and reports E714 on failure.
-CellWidthList cellwidths_read_list(const typval_T *arg)
-  FUNC_ATTR_NONNULL_ALL
-{
-  if (arg->v_type != VAR_LIST || arg->vval.v_list == NULL) {
-    emsg(_(e_listreq));
-    return (CellWidthList){ 0 };
-  }
-
-  const list_T *const list = arg->vval.v_list;
-  return (CellWidthList){ .list = list, .length = tv_list_len(list) };
-}
-
-/// Reports the translated option error for a candidate width table.
-void cellwidths_report_option_error(const char *error)
-  FUNC_ATTR_NONNULL_ALL
-{
-  emsg(_(error));
-}
-
-/// Invalidates window display state after installing cell widths.
-void cellwidths_redraw(void)
-{
-  changed_window_setting_all();
-  redraw_all_later(UPD_NOT_VALID);
 }

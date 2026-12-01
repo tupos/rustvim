@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "nvim/cmdexpand_defs.h"  // IWYU pragma: keep
@@ -37,5 +38,22 @@ EXTERN_EXPORT(void, f_getcellwidths)(typval_T *argvars, typval_T *rettv, EvalFun
 EXTERN_EXPORT(void, f_iconv)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 /// Installs the supplied cell width overrides.
 EXTERN_EXPORT(void, f_setcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
+
+/// Borrowed list and item count for the setcellwidths() argument.
+typedef struct {
+  const list_T *list;  ///< NULL if argument validation failed.
+  int length;  ///< Number of items in the list.
+} CellWidthList;
+
+/// One setcellwidths() list item and its leading run of numbers.
+typedef struct {
+  const listitem_T *item;  ///< Current item, used to advance the list iterator.
+  varnumber_T numbers[4];  ///< At most three fields plus one extra number.
+  size_t count;  ///< Number of fields read.
+  bool is_list;  ///< The item is a non-null Vimscript list.
+} CellWidthRow;
+
+/// Reports the first overlapping range found when preparing a replacement.
+DLLEXPORT void cellwidths_report_overlap(varnumber_T start);
 
 #include "eval/funcs.h.generated.h"
