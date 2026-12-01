@@ -35,7 +35,6 @@
 #include "nvim/charset.h"
 #include "nvim/cmdexpand_defs.h"
 #include "nvim/globals.h"
-#include "nvim/grid.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mbyte.h"
 #include "nvim/mbyte_defs.h"
@@ -50,16 +49,6 @@
 // uncrustify:off
 #include "mbyte.c.generated.h"
 // uncrustify:on
-
-/// Exposes cluster width and screen-character encoding to the native tests.
-schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
-{
-  StrCharInfo ci = utf_ptr2StrCharInfo(buf);
-  ClusterInfo cli = utf_ClusterInfo(ci);
-  *firstc = ci.chr.value;
-  *cells = cli.cells;
-  return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
-}
 
 /// Applies the platform's narrow or wide locale case mapping.
 int rustvim_locale_case(int c, bool upper, bool wide)
