@@ -18,8 +18,6 @@
 #include "nvim/pos_defs.h"
 #include "nvim/types_defs.h"  // IWYU pragma: keep
 
-#define GRAPHEME_STATE_INIT 0
-
 #include "mbyte.h.inline.generated.h"
 
 #ifdef MSWIN

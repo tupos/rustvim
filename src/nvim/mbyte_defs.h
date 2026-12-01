@@ -81,4 +81,6 @@ typedef struct {
 
 typedef int32_t GraphemeState;
 
+#define GRAPHEME_STATE_INIT 0
+
 enum { UNICODE_INVALID = 0xFFFD, };
