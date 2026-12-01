@@ -2969,6 +2969,9 @@ static varnumber_T line_count_info(char *line, varnumber_T *wc, varnumber_T *cc,
   return i;
 }
 
+/// Returns the BOM size for a buffer encoding name.
+int rustvim_bom_size(const char *encoding) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+
 /// Returns the byte count of the current buffer's BOM.
 int bomb_size(void)
   FUNC_ATTR_PURE

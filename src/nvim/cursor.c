@@ -326,6 +326,15 @@ void check_cursor_lnum(win_T *win)
   }
 }
 
+/// Searches for an illegal byte through the supplied line reader.
+/// Returns a position with lnum zero when no match is found.
+pos_T rustvim_find_illegal(pos_T start, linenr_T last, const char *encoding,
+                         const char *fileencoding, String (*read_line)(linenr_T))
+  REAL_FATTR_NONNULL_ARG(3, 4, 5) REAL_FATTR_WARN_UNUSED_RESULT;
+/// Adjusts a cursor's byte column and virtual offset for the supplied line.
+pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
+  REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Borrows a line and its byte count for the duration of one search step.
 static String illegal_search_line(linenr_T lnum)
 {

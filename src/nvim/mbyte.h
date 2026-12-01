@@ -89,23 +89,11 @@ DLLEXPORT int utfc_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_WARN_UNUSED_RESULT;
 /// Shows the bytes of the cluster under the cursor for g8.
 DLLEXPORT void show_utf8(void);
-/// Searches for an illegal byte through the supplied line reader.
-/// Returns a position with lnum zero when no match is found.
-pos_T rustvim_find_illegal(pos_T start, linenr_T last, const char *encoding,
-                         const char *fileencoding, String (*read_line)(linenr_T))
-  REAL_FATTR_NONNULL_ARG(3, 4, 5) REAL_FATTR_WARN_UNUSED_RESULT;
-/// Adjusts a cursor's byte column and virtual offset for the supplied line.
-pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
-  REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Unescapes a multibyte key and advances input on success, or returns NULL.
 /// The returned static buffer is overwritten by the next successful call.
 EXTERN_EXPORT(const char *, mb_unescape)(const char **input)
   REAL_FATTR_WARN_UNUSED_RESULT REAL_FATTR_NONNULL_ALL;
-
-/// Unescapes a multibyte key into five writable bytes and advances input on success.
-const char *rustvim_unescape_multibyte(const char **input, char *output)
-  REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Returns one value's display width; ASCII and negative values occupy one cell.
 /// Unprintable non-ASCII values use four- or six-cell escapes.
@@ -130,8 +118,6 @@ DLLEXPORT int mb_stricmp(const char *s1, const char *s2)
 DLLEXPORT int mb_strcmp_ic(bool ic, const char *s1, const char *s2)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 
-/// Returns the BOM size for a buffer encoding name.
-int rustvim_bom_size(const char *encoding) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 /// Removes UTF-8 BOMs in place up to the first NUL.
 DLLEXPORT void remove_bom(char *s) REAL_FATTR_NONNULL_ALL;
 
@@ -161,12 +147,6 @@ DLLEXPORT int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is
 DLLEXPORT char *string_convert(const vimconv_T *vcp, char *ptr, size_t *lenp);
 /// Also reports an incomplete input tail when unconvlenp is supplied.
 DLLEXPORT char *string_convert_ext(const vimconv_T *vcp, char *ptr, size_t *lenp, size_t *unconvlenp);
-
-/// Converts a script string and returns storage for xfree(), or NULL on failure.
-/// With a NULL length, use Vimscript's NUL-terminated input and conversion rules.
-/// Otherwise use *length input bytes and update *length with the output size.
-char *rustvim_script_iconv(const char *input, const char *from, const char *to, size_t *length)
-  REAL_FATTR_NONNULL_ARG(1, 2, 3) REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Opens a converter after removing any Vim-specific encoding prefix.
 DLLEXPORT void *my_iconv_open(char *to, char *from) REAL_FATTR_NONNULL_ALL;
@@ -267,9 +247,6 @@ DLLEXPORT char *mb_prevptr(char *line, char *p) REAL_FATTR_PURE;
 /// Measures one cluster and returns its next decoded character.
 /// A leading NUL leaves cur unchanged and reports its escape width.
 DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;
-/// Decodes the first character and measures its cluster in one call.
-DecodedCluster rustvim_decode_cluster(const char *text)
-  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Measures one counted cluster, including embedded NULs, and updates size.
 /// cur describes the first character; size must include its positive length.

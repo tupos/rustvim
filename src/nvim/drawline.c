@@ -131,6 +131,16 @@ typedef struct {
 
 #include "drawline.c.generated.h"
 
+/// First decoded character together with its grapheme cluster.
+typedef struct {
+  CharInfo first;       ///< First character of the cluster.
+  ClusterInfo cluster;  ///< Width and position of the next character.
+} DecodedCluster;
+
+/// Decodes the first character and measures its cluster in one call.
+DecodedCluster rustvim_decode_cluster(const char *text)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+
 static char *extra_buf = NULL;
 static size_t extra_buf_size = 0;
 
@@ -2320,10 +2330,10 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
               csarg.extconceal_off = wlv.extconceal_off;
               cstype = kCharsizeRegular;
             }
-            const DecodedCluster decoded = rustvim_decode_cluster(p);
+            const DecodedCluster linebreak_cluster = rustvim_decode_cluster(p);
             CharSize const lbr_size = win_charsize(cstype, wlv.vcol + csarg.extconceal_off, p,
-                                                   decoded.first.value, &csarg,
-                                                   decoded.cluster.cells);
+                                                   linebreak_cluster.first.value, &csarg,
+                                                   linebreak_cluster.cluster.cells);
             if (lbr_size.linebreak) {
               wlv.n_extra = lbr_size.width - 1;
               conceal_lbr_body = lbr_size.body;
