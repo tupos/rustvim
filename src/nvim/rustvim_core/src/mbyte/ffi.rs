@@ -280,6 +280,22 @@ pub unsafe extern "C" fn rustvim_adjust_cursor_columns(
     )
 }
 
+/// Unescapes a multibyte key into the editor's reusable buffer.
+/// Advances the input pointer on success and returns null on failure.
+///
+/// # Safety
+/// Call and read the result on the editor thread before the next successful call.
+/// `input` must point to a readable and writable pointer to an immutable
+/// NUL-terminated key stream. Neither may overlap the reusable buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mb_unescape(input: *mut *const libc::c_char) -> *const libc::c_char {
+    static mut BUFFER: [libc::c_char; 5] = [0; 5];
+
+    // SAFETY: The editor thread exclusively uses the buffer, and the caller
+    // provides the valid, disjoint input required by the adapter.
+    unsafe { rustvim_unescape_multibyte(input, (&raw mut BUFFER).cast()) }
+}
+
 /// Unescapes a multibyte key into the caller's buffer.
 ///
 /// Advances the input pointer only on success, or returns null on failure.

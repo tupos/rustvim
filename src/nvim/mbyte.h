@@ -1,5 +1,7 @@
 #pragma once
 
+// Multibyte extensions partly by Sung-Hoon Baek.
+
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -19,7 +21,6 @@
 
 #define GRAPHEME_STATE_INIT 0
 
-#include "mbyte.h.generated.h"
 #include "mbyte.h.inline.generated.h"
 
 #ifdef MSWIN
@@ -96,6 +97,11 @@ pos_T rustvim_find_illegal(pos_T start, linenr_T last, const char *encoding,
 /// Adjusts a cursor's byte column and virtual offset for the supplied line.
 pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
   REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
+
+/// Unescapes a multibyte key and advances input on success, or returns NULL.
+/// The returned static buffer is overwritten by the next successful call.
+EXTERN_EXPORT(const char *, mb_unescape)(const char **input)
+  REAL_FATTR_WARN_UNUSED_RESULT REAL_FATTR_NONNULL_ALL;
 
 /// Unescapes a multibyte key into five writable bytes and advances input on success.
 const char *rustvim_unescape_multibyte(const char **input, char *output)
