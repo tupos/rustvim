@@ -15,7 +15,6 @@
 #include "nvim/func_attr.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mbyte_defs.h"  // IWYU pragma: keep
-#include "nvim/option_vars.h"
 #include "nvim/pos_defs.h"
 #include "nvim/types_defs.h"  // IWYU pragma: keep
 
@@ -367,20 +366,4 @@ static inline StrCharInfo utf_ptr2StrCharInfo_len(const char *ptr, int size)
   FUNC_ATTR_NONNULL_ALL FUNC_ATTR_ALWAYS_INLINE FUNC_ATTR_PURE
 {
   return (StrCharInfo){ .ptr = ptr, .chr = utf_ptr2CharInfo_len(ptr, size) };
-}
-
-/// Return number of display cells occupied by ASCII byte "b".
-///
-/// chars outside of the range 0 <= b <= 127 is considered unprintable.
-/// Use a proper wrapper for multibyte chars depending on the context, like
-/// char2cells() or ptr2cells()
-/// A TAB is counted as two or four cells: "^I" or "<09>".
-///
-/// @param b
-///
-/// @return Number of display cells.
-static inline int ascii2cells(int b)
-  FUNC_ATTR_PURE
-{
-  return (b >= ' ' && b <= '~') ? 1 : dy_escape_width;
 }
