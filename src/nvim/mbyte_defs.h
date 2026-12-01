@@ -74,6 +74,12 @@ typedef struct {
   bool first_compose;
 } ClusterInfo;
 
+/// First decoded character together with its grapheme cluster.
+typedef struct {
+  CharInfo first;       ///< First character of the cluster.
+  ClusterInfo cluster;  ///< Width and position of the next character.
+} DecodedCluster;
+
 typedef struct {
   int8_t begin_off;  ///< Offset to the first byte of the codepoint.
   int8_t end_off;    ///< Offset to one past the end byte of the codepoint.

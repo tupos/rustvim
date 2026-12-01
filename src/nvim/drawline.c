@@ -1969,8 +1969,7 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
     // represent special characters (non-printable stuff) and other
     // things.  When all characters are the same, sc_extra is used.
     // If sc_final is set, it will compulsorily be used at the end.
-    // "p_extra" must end in a NUL to avoid utf_ptr2StrCharInfo() reads past
-    // "p_extra[n_extra]".
+    // "p_extra" must end in a NUL to bound the cluster scanner's lookahead.
     // For the '$' of the 'list' option, n_extra == 1, p_extra == "".
     if (wlv.n_extra > 0) {
       if (wlv.sc_extra != NUL || (wlv.n_extra == 1 && wlv.sc_final != NUL)) {
@@ -1981,8 +1980,9 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
         assert(wlv.p_extra != NULL);
 
         // TODO(bfredl): refactor roadpost. use StrCharInfo for wlv.p_extra loop?
-        StrCharInfo ci = utf_ptr2StrCharInfo(wlv.p_extra);
-        ClusterInfo cli = utf_ClusterInfo(ci);
+        const DecodedCluster decoded = rustvim_decode_cluster(wlv.p_extra);
+        const StrCharInfo ci = { .ptr = wlv.p_extra, .chr = decoded.first };
+        const ClusterInfo cli = decoded.cluster;
         int mb_l = (int)(cli.next.ptr - ci.ptr);
         mb_schar = schar_from_cluster(ci, cli);
         mb_schar_width = cli.cells;
@@ -2078,8 +2078,9 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
 
       // TODO(bfredl): refactor roadpost. it would be cool if the main
       // loop used "ci.ptr" insted of "ptr" but this function is a mess
-      StrCharInfo ci = utf_ptr2StrCharInfo(ptr);
-      ClusterInfo cli = utf_ClusterInfo(ci);
+      const DecodedCluster decoded = rustvim_decode_cluster(ptr);
+      const StrCharInfo ci = { .ptr = ptr, .chr = decoded.first };
+      const ClusterInfo cli = decoded.cluster;
       int mb_l = (int)(cli.next.ptr - ci.ptr);  // byte length of full grapheme
       const int mb_c = ci.chr.value;  // valid first codepoint or -1 for invalid byte
       bool unprintable_ascii = false;
@@ -2319,10 +2320,10 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
               csarg.extconceal_off = wlv.extconceal_off;
               cstype = kCharsizeRegular;
             }
-            StrCharInfo const lbr_ci = utf_ptr2StrCharInfo(p);
-            ClusterInfo const lbr_cli = utf_ClusterInfo(lbr_ci);
+            const DecodedCluster decoded = rustvim_decode_cluster(p);
             CharSize const lbr_size = win_charsize(cstype, wlv.vcol + csarg.extconceal_off, p,
-                                                   lbr_ci.chr.value, &csarg, lbr_cli.cells);
+                                                   decoded.first.value, &csarg,
+                                                   decoded.cluster.cells);
             if (lbr_size.linebreak) {
               wlv.n_extra = lbr_size.width - 1;
               conceal_lbr_body = lbr_size.body;

@@ -18,8 +18,6 @@
 #include "nvim/pos_defs.h"
 #include "nvim/types_defs.h"  // IWYU pragma: keep
 
-#include "mbyte.h.inline.generated.h"
-
 #ifdef MSWIN
 /// Converts UTF-8 to UTF-16. With length -1, includes the input NUL.
 /// Returns zero and a NUL-terminated buffer to xfree(), or a libuv error and NULL.
@@ -54,6 +52,11 @@ DLLEXPORT int mb_cptr2char_adv(const char **pp) REAL_FATTR_NONNULL_ALL;
 /// Returns the required width, including for incomplete bounded sequences.
 DLLEXPORT int utf_ptr2len_len(const char *p, int size)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+/// Decodes the first value and byte length, including a leading NUL.
+CharInfo utf_ptr2CharInfo(const char *text)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+/// Pairs the source pointer with its first decoded value and byte length.
+StrCharInfo utf_ptr2StrCharInfo(const char *text) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 /// Decodes an explicit multibyte width; malformed input returns a negative value.
 DLLEXPORT int32_t utf_ptr2CharInfo_impl(const uint8_t *p, uintptr_t len)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
@@ -264,6 +267,10 @@ DLLEXPORT char *mb_prevptr(char *line, char *p) REAL_FATTR_PURE;
 /// Measures one cluster and returns its next decoded character.
 /// A leading NUL leaves cur unchanged and reports its escape width.
 DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;
+/// Decodes the first character and measures its cluster in one call.
+DecodedCluster rustvim_decode_cluster(const char *text)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL REAL_FATTR_WARN_UNUSED_RESULT;
+
 /// Measures one counted cluster, including embedded NULs, and updates size.
 /// cur describes the first character; size must include its positive length.
 DLLEXPORT ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
@@ -302,33 +309,3 @@ extern const uint8_t utf8len_tab[256];
 // multi-byte characters if needed. Only use with "p" > "s" !
 #define MB_PTR_BACK(s, p) \
   (p -= utf_head_off((char *)(s), (char *)(p) - 1) + 1)
-
-/// Convert a UTF-8 byte sequence to a Unicode code point.
-/// Handles ascii, multibyte sequiences and illegal sequences.
-///
-/// @param[in]  p_in  String to convert.
-///
-/// @return information abouth the character. When the sequence is illegal,
-/// "value" is negative, "len" is 1.
-static inline CharInfo utf_ptr2CharInfo(char const *const p_in)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_PURE FUNC_ATTR_WARN_UNUSED_RESULT FUNC_ATTR_ALWAYS_INLINE
-{
-  uint8_t const *const p = (uint8_t const *)p_in;
-  uint8_t const first = *p;
-  if (first < 0x80) {
-    return (CharInfo){ .value = first, .len = 1 };
-  } else {
-    int len = utf8len_tab[first];
-    int32_t const code_point = utf_ptr2CharInfo_impl(p, (uintptr_t)len);
-    if (code_point < 0) {
-      len = 1;
-    }
-    return (CharInfo){ .value = code_point, .len = len };
-  }
-}
-
-static inline StrCharInfo utf_ptr2StrCharInfo(const char *ptr)
-  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_ALWAYS_INLINE FUNC_ATTR_PURE
-{
-  return (StrCharInfo){ .ptr = ptr, .chr = utf_ptr2CharInfo(ptr) };
-}

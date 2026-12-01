@@ -1367,6 +1367,16 @@ pub struct NativeClusterInfo {
     first_compose: bool,
 }
 
+/// C representation of a cluster and its first decoded character.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct NativeDecodedCluster {
+    /// Codepoint or malformed-byte marker, with its source length.
+    first: NativeCharInfo,
+    /// Display width and location of the next decoded character.
+    cluster: NativeClusterInfo,
+}
+
 impl NativeCharInfo {
     /// Converts bounded decoding into C's character and error-marker representation.
     ///
@@ -1463,18 +1473,75 @@ unsafe fn read_character<'a>(input: *const libc::c_char) -> &'a [u8] {
     // SAFETY: The caller guarantees a readable first byte.
     let first = unsafe { *input };
     let width = sequence_len(first).unwrap_or(2);
-    let mut len = 1;
-    for index in 1..width {
-        // SAFETY: Each requested continuation is readable; a NUL or other
-        // invalid continuation stops the loop before another byte is requested.
-        let byte = unsafe { *input.add(index) };
-        len = index + 1;
-        if byte & 0xc0 != 0x80 {
-            break;
-        }
+    // SAFETY: The caller supplies the readable prefix for this width, including
+    // the two-byte prefix for an illegal lead.
+    unsafe { read_prefix(input, width) }
+}
+
+/// Decodes one C character from its already read lead byte.
+///
+/// # Safety
+///
+/// `text` must satisfy the prefix requirements of [`read_character`], and
+/// `lead` must be its first byte.
+#[inline(always)]
+unsafe fn decode_native_char(text: *const libc::c_char, lead: u8) -> NativeCharInfo {
+    if lead.is_ascii() {
+        return NativeCharInfo {
+            value: i32::from(lead),
+            len: 1,
+        };
     }
-    // SAFETY: Every byte in this immutable prefix has just been established as readable.
-    unsafe { std::slice::from_raw_parts(input, len) }
+
+    // SAFETY: The caller supplies the first sequence and decoder lookahead.
+    NativeCharInfo::from_bytes(unsafe { read_character(text) })
+}
+
+/// Decodes the first value and byte length, including a leading NUL.
+///
+/// # Safety
+///
+/// `text` must satisfy the readable and immutable prefix requirements of
+/// [`read_character`], including lookahead for malformed input.
+#[unsafe(export_name = "utf_ptr2CharInfo")]
+pub unsafe extern "C" fn utf_char_info(text: *const libc::c_char) -> NativeCharInfo {
+    // SAFETY: The caller supplies the readable first byte and required prefix.
+    unsafe { decode_native_char(text, *text.cast::<u8>()) }
+}
+
+/// Pairs the source pointer with its first decoded value and byte length.
+///
+/// # Safety
+///
+/// `text` must satisfy the readable and immutable prefix requirements of
+/// [`read_character`], including lookahead for malformed input.
+#[unsafe(export_name = "utf_ptr2StrCharInfo")]
+pub unsafe extern "C" fn utf_str_char_info(text: *const libc::c_char) -> NativeStrCharInfo {
+    // SAFETY: The caller supplies the readable first byte and required prefix.
+    let chr = unsafe { decode_native_char(text, *text.cast::<u8>()) };
+    NativeStrCharInfo { ptr: text, chr }
+}
+
+/// Decodes the first character and scans its cluster for the C redraw loop.
+///
+/// # Safety
+///
+/// `text` must be non-null and readable through the cluster and its next
+/// character, or through the first NUL. The input and settings must meet the
+/// allocation, decoder lookahead, and stability requirements of [`utf_cluster_info`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_decode_cluster(text: *const libc::c_char) -> NativeDecodedCluster {
+    // SAFETY: The caller supplies a readable first byte.
+    let first_byte = unsafe { *text.cast::<u8>() };
+    // SAFETY: The caller supplies the first sequence and decoder lookahead.
+    let first = unsafe { decode_native_char(text, first_byte) };
+    let current = NativeStrCharInfo {
+        ptr: text,
+        chr: first,
+    };
+    // SAFETY: The input and its decoded first character meet the scanner's contract.
+    let cluster = unsafe { cluster_from_decoded(current, first_byte) };
+    NativeDecodedCluster { first, cluster }
 }
 
 /// Scans a C cluster using only its source bytes and necessary lookahead.
@@ -1494,7 +1561,20 @@ unsafe fn read_character<'a>(input: *const libc::c_char) -> &'a [u8] {
 #[unsafe(export_name = "utf_ClusterInfo")]
 pub unsafe extern "C" fn utf_cluster_info(current: NativeStrCharInfo) -> NativeClusterInfo {
     // SAFETY: The caller supplies a non-null readable first byte.
-    if unsafe { *current.ptr } == 0 {
+    let first = unsafe { *current.ptr.cast::<u8>() };
+    // SAFETY: The caller supplies the decoded first character and readable lookahead.
+    unsafe { cluster_from_decoded(current, first) }
+}
+
+/// Scans a cluster with its first character already decoded.
+///
+/// # Safety
+///
+/// `current` must satisfy the requirements of [`utf_cluster_info`] and `first`
+/// must be the byte at `current.ptr`.
+#[inline(always)]
+unsafe fn cluster_from_decoded(current: NativeStrCharInfo, first: u8) -> NativeClusterInfo {
+    if first == 0 {
         return NativeClusterInfo {
             next: current,
             cells: libc::c_int::try_from(codepoint_properties(0).cells)
@@ -1502,6 +1582,39 @@ pub unsafe extern "C" fn utf_cluster_info(current: NativeStrCharInfo) -> NativeC
             first_compose: false,
         };
     }
+
+    if (b' '..=b'~').contains(&first) {
+        let next_ptr = current.ptr.wrapping_add(1);
+        // SAFETY: After a non-NUL ASCII byte the caller supplies readable lookahead.
+        let next_byte = unsafe { *next_ptr.cast::<u8>() };
+        if next_byte.is_ascii() {
+            // Printable ASCII occupies one cell and ends before an ASCII successor.
+            return NativeClusterInfo {
+                next: NativeStrCharInfo {
+                    ptr: next_ptr,
+                    chr: NativeCharInfo {
+                        value: i32::from(next_byte),
+                        len: 1,
+                    },
+                },
+                cells: 1,
+                first_compose: false,
+            };
+        }
+    }
+
+    // SAFETY: The non-NUL input satisfies the scanner's prefix and settings requirements.
+    unsafe { scan_native_cluster(current) }
+}
+
+/// Scans a non-NUL cluster using the full grapheme and display-width rules.
+///
+/// # Safety
+///
+/// `current` must satisfy the requirements of [`utf_cluster_info`] and start
+/// with a non-NUL byte.
+#[inline(never)]
+unsafe fn scan_native_cluster(current: NativeStrCharInfo) -> NativeClusterInfo {
     let first_len =
         usize::try_from(current.chr.len).expect("the first character has a positive length");
     assert!(first_len > 0);
@@ -2327,8 +2440,13 @@ mod tests {
 
         for (input, consumed, next_value, cells, counted_cells, terminated_cells) in [
             (b"ax".as_slice(), 1, i32::from(b'x'), 1, 2, None),
+            (b"a\0", 1, 0, 1, 3, Some(1)),
+            (b"\ta", 1, i32::from(b'a'), 2, 3, None),
+            (c"a\u{0301}".to_bytes_with_nul(), 3, 0, 1, 3, Some(1)),
+            ("界x".as_bytes(), 3, i32::from(b'x'), 2, 3, None),
             (b"a\xe2\0", 1, -1, 1, 7, Some(5)),
             (b"a\x80\x80", 1, i32::MIN + 0x2080, 1, 9, None),
+            (b"\x80\x80\0", 1, -1, 4, 10, Some(8)),
             (b"\xe2\0", 1, 0, 4, 6, Some(4)),
             (b"\0", 0, 0, 2, 2, Some(0)),
         ] {
@@ -2344,15 +2462,31 @@ mod tests {
                 ptr: text.as_ptr().cast(),
                 chr: NativeCharInfo::from_bytes(input),
             };
-            // SAFETY: The current cluster and its decoder lookahead fit these bytes.
+            // SAFETY: The first sequence and its required lookahead are readable.
+            let chr = unsafe { super::utf_char_info(current.ptr) };
+            // SAFETY: This entry point needs the same readable prefix.
+            let with_ptr = unsafe { super::utf_str_char_info(current.ptr) };
+            assert_eq!(with_ptr.ptr, current.ptr);
+            for chr in [chr, with_ptr.chr] {
+                assert_eq!((chr.value, chr.len), (current.chr.value, current.chr.len));
+            }
+            // SAFETY: The cluster and its decoder lookahead fit these bytes.
             // No suffix beyond the next character is required; native settings stay stable.
-            let result = unsafe { utf_cluster_info(current) };
-            assert_eq!(result.next.ptr, current.ptr.wrapping_add(consumed));
+            let decoded = unsafe { super::rustvim_decode_cluster(current.ptr) };
             assert_eq!(
-                (result.next.chr.value, result.next.chr.len),
-                (next_value, 1)
+                (decoded.first.value, decoded.first.len),
+                (current.chr.value, current.chr.len)
             );
-            assert_eq!((result.cells, result.first_compose), (cells, false));
+            // SAFETY: The same readable prefix and settings satisfy this entry point.
+            let result = unsafe { utf_cluster_info(current) };
+            for cluster in [result, decoded.cluster] {
+                assert_eq!(cluster.next.ptr, current.ptr.wrapping_add(consumed));
+                assert_eq!(
+                    (cluster.next.chr.value, cluster.next.chr.len),
+                    (next_value, 1)
+                );
+                assert_eq!((cluster.cells, cluster.first_compose), (cells, false));
+            }
             // SAFETY: These widths use the same established cluster and lookahead.
             assert_eq!(unsafe { ptr2cells(current.ptr) }, cells);
             let ascii_cells = if input[0] < 0x80 { 1 } else { cells };
