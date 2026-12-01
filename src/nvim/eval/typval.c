@@ -3313,6 +3313,14 @@ void tv_set_number_ret(typval_T *rettv, varnumber_T number)
   rettv->vval.v_number = number;
 }
 
+/// Transfers a native string to a builtin return slot. NULL represents an empty string.
+void tv_set_owned_string_ret(typval_T *rettv, char *string)
+  FUNC_ATTR_NONNULL_ARG(1)
+{
+  rettv->v_type = VAR_STRING;
+  rettv->vval.v_string = string;
+}
+
 /// Allocate an empty list for a return value
 ///
 /// Also sets reference count.
@@ -4798,6 +4806,16 @@ const char *tv_get_string_buf(const typval_T *const tv, char *const buf)
   const char *const res = tv_get_string_buf_chk(tv, buf);
 
   return res != NULL ? res : "";
+}
+
+/// Coerces one argument using the native string conversion and caller's scratch buffer.
+const char *tv_get_string_buf_arg(const typval_T *args, int idx, char *buf, size_t capacity)
+  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_NONNULL_RET FUNC_ATTR_WARN_UNUSED_RESULT
+{
+  if (capacity < NUMBUFLEN) {
+    abort();
+  }
+  return tv_get_string_buf(&args[idx], buf);
 }
 
 /// Return true when "tv" is not falsy: non-zero, non-empty string, non-empty

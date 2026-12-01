@@ -33,6 +33,8 @@ typedef struct {
 EXTERN_EXPORT(void, f_charclass)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 /// Returns the active cell width overrides.
 EXTERN_EXPORT(void, f_getcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
+/// Converts a Vimscript string between encodings.
+EXTERN_EXPORT(void, f_iconv)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 /// Installs the supplied cell width overrides.
 EXTERN_EXPORT(void, f_setcellwidths)(typval_T *argvars, typval_T *rettv, EvalFuncData data);
 

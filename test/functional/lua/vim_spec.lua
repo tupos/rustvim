@@ -2703,6 +2703,13 @@ describe('lua stdlib', function()
       )
     end)
 
+    it('coerces Vimscript iconv arguments independently', function()
+      eq('42', fn.iconv(42, 'utf-8', 'utf-8'))
+      eq('42', fn.iconv(42, -1, -2))
+      eq('', eval([[iconv(v:_null_string, 'utf-8', 'utf-8')]]))
+      t.matches('E730:', t.pcall_err(fn.iconv, { 1 }, 'utf-8', 'utf-8'))
+    end)
+
     it('can handle strings with NUL bytes', function()
       eq(
         7,

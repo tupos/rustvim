@@ -32,6 +32,7 @@ use self::encoding_names::EncodingKind;
 pub(crate) use self::ffi::codepoint_properties;
 pub(crate) use self::ffi::display_options;
 pub(crate) use self::ffi::mb_get_class;
+pub(crate) use self::ffi::rustvim_script_iconv;
 use self::latin::Converter as LatinConverter;
 use self::width::WidthOptions;
 use self::width::character_cells_with_printability;

@@ -167,20 +167,6 @@ const char *mb_unescape(const char **const pp)
   return rustvim_unescape_multibyte(pp, buf);
 }
 
-/// iconv() function
-void f_iconv(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
-{
-  rettv->v_type = VAR_STRING;
-  rettv->vval.v_string = NULL;
-
-  const char *const str = tv_get_string(&argvars[0]);
-  char buf1[NUMBUFLEN];
-  const char *const from = tv_get_string_buf(&argvars[1], buf1);
-  char buf2[NUMBUFLEN];
-  const char *const to = tv_get_string_buf(&argvars[2], buf2);
-  rettv->vval.v_string = rustvim_script_iconv(str, from, to, NULL);
-}
-
 void cellwidths_report_overlap(varnumber_T start)
 {
   semsg(_(e_overlapping_ranges_for_nr), (size_t)start);

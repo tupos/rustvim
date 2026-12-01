@@ -8,6 +8,7 @@ use libc::c_void;
 
 use crate::context::registered_context;
 use crate::mbyte::mb_get_class;
+use crate::mbyte::rustvim_script_iconv;
 use crate::mbyte::width::WidthOverrides;
 use crate::mbyte::width::WidthOverridesError;
 use crate::mbyte::width::WidthRange;
@@ -87,6 +88,26 @@ unsafe extern "C" {
     /// thread. A borrowed string remains valid while the argument remains live
     /// and unchanged.
     fn tv_get_string_arg(args: *const NativeTypval, idx: c_int) -> *const c_char;
+
+    /// Coerces one argument to a string using the native Vimscript rules.
+    ///
+    /// # Safety
+    /// Args must expose a live argument at idx. Buffer must be writable and
+    /// disjoint from the arguments for capacity bytes. Call on the editor thread.
+    /// The result stays readable while the argument and buffer are unchanged.
+    fn tv_get_string_buf_arg(
+        args: *const NativeTypval,
+        idx: c_int,
+        buffer: *mut c_char,
+        capacity: usize,
+    ) -> *const c_char;
+
+    /// Transfers a native string allocation to the builtin result.
+    ///
+    /// # Safety
+    /// Rettv must be a writable, exclusive return slot without an owned payload.
+    /// String must be null or a NUL-terminated allocation that C can release with xfree().
+    fn tv_set_owned_string_ret(rettv: *mut NativeTypval, string: *mut c_char);
 
     /// Writes a number to the native builtin result.
     ///
@@ -213,6 +234,41 @@ pub(crate) unsafe extern "C" fn f_getcellwidths(
             tv_list_append_list(list, entry);
         }
     }
+}
+
+/// Converts the first Vimscript argument using the second and third as encodings.
+///
+/// # Safety
+/// The dispatcher must supply three live arguments and an exclusive writable
+/// return slot. Call on the editor thread while display settings are stable.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn f_iconv(
+    args: *mut NativeTypval,
+    rettv: *mut NativeTypval,
+    _data: EvalFuncData,
+) {
+    // SAFETY: The dispatcher supplies an exclusive return slot without an owned payload.
+    unsafe { tv_set_owned_string_ret(rettv, ptr::null_mut()) };
+
+    // The native helper checks these buffers against NUMBUFLEN.
+    const COERCION_BUFFER_LEN: usize = 65;
+    let mut input_buffer = [0; COERCION_BUFFER_LEN];
+    let mut from_buffer = [0; COERCION_BUFFER_LEN];
+    let mut to_buffer = [0; COERCION_BUFFER_LEN];
+    // SAFETY: The dispatcher provides three arguments, each with a separate
+    // writable conversion buffer that stays live until conversion is complete.
+    let (input, from, to) = unsafe {
+        (
+            tv_get_string_buf_arg(args, 0, input_buffer.as_mut_ptr(), input_buffer.len()),
+            tv_get_string_buf_arg(args, 1, from_buffer.as_mut_ptr(), from_buffer.len()),
+            tv_get_string_buf_arg(args, 2, to_buffer.as_mut_ptr(), to_buffer.len()),
+        )
+    };
+    // SAFETY: All three strings remain readable through their NULs, and this
+    // entry point runs on the editor thread with stable display settings.
+    let result = unsafe { rustvim_script_iconv(input, from, to, ptr::null_mut()) };
+    // SAFETY: The slot is still empty and the result is null or a native allocation.
+    unsafe { tv_set_owned_string_ret(rettv, result) };
 }
 
 /// Installs the cell width overrides specified by one Vimscript list.
