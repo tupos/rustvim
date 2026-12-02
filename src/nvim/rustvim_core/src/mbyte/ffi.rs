@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::ffi::CString;
+use std::mem::MaybeUninit;
 
 use rustvim_unicode::bom;
 use rustvim_unicode::decoding::DecodeError;
@@ -34,6 +35,7 @@ use super::clusters::cluster_info;
 use super::clusters::string_cells_until_nul;
 use super::encoding_names;
 use super::encoding_names::EncodingKind;
+use super::latin;
 use super::latin::Converter as LatinConverter;
 use super::printability;
 use super::punctuation;
@@ -127,13 +129,24 @@ unsafe extern "C" {
     /// The caller must be on the editor thread. Text must be readable through its NUL.
     fn msg(text: *const libc::c_char, hl_id: libc::c_int) -> bool;
 
+    /// Allocates native storage or terminates on allocation failure.
+    ///
+    /// # Safety
+    /// Call on the editor thread, where allocation may trigger memory recovery.
+    fn xmalloc(size: usize) -> *mut libc::c_void;
+
+    /// Releases an allocation from Neovim's allocator.
+    ///
+    /// # Safety
+    /// The pointer must refer to a live native allocation owned by the caller.
+    fn xfree(ptr: *mut libc::c_void);
+
     /// Copies bytes into a NUL-terminated native allocation freed by xfree().
     ///
     /// # Safety
     ///
     /// The source must be non-null and readable for len bytes.
     fn xmemdupz(data: *const libc::c_void, len: usize) -> *mut libc::c_void;
-
 }
 
 /// Copies counted bytes into a NUL-terminated allocation owned by the C caller.
@@ -1047,16 +1060,70 @@ pub unsafe extern "C" fn string_convert_ext(
         return copy_native_string(&[]);
     }
 
-    let finish = |bytes: &[u8], unconverted| {
-        let result = copy_native_string(bytes);
+    let save_lengths = |written, unconverted| {
         if let Some(remaining) = unconverted {
             // SAFETY: A converter reports a tail only if the caller supplied a slot.
             unsafe { unconverted_len.write(remaining) };
         }
         if !output_len.is_null() {
             // SAFETY: The caller supplies a writable length slot.
-            unsafe { output_len.write(bytes.len()) };
+            unsafe { output_len.write(written) };
         }
+    };
+
+    // SAFETY: For nonempty input the caller supplies an initialized kind.
+    let encoding = match unsafe { (*converter).kind } {
+        CONV_TO_LATIN1 => Some(LatinEncoding::Latin1),
+        CONV_TO_LATIN9 => Some(LatinEncoding::Latin9),
+        _ => None,
+    };
+    if let Some(encoding) = encoding {
+        // SAFETY: The caller supplies the immutable counted byte range.
+        let input = unsafe { std::slice::from_raw_parts(input.cast::<u8>(), len) };
+        if input.is_ascii() {
+            let result = copy_native_string(input);
+            save_lengths(len, None);
+            return result;
+        }
+
+        // SAFETY: Latin conversion runs on the editor thread and len <= isize::MAX.
+        // The encoded bytes fit in len bytes, with one extra byte for the NUL.
+        let output = unsafe { xmalloc(len + 1).cast::<u8>() };
+        // SAFETY: The fresh allocation is exclusively owned and has at least
+        // len writable bytes. MaybeUninit allows those bytes to be uninitialized.
+        let mut slots =
+            unsafe { std::slice::from_raw_parts_mut(output.cast::<MaybeUninit<u8>>(), len) }
+                .iter_mut();
+        // SAFETY: The caller initializes the strict flag for Latin conversion.
+        let strict = unsafe { (*converter).strict };
+        let Ok(unconverted) = latin::encode_to(
+            encoding,
+            input,
+            strict,
+            !unconverted_len.is_null(),
+            |value| super::character_cells(value, width_options()),
+            |byte| {
+                slots
+                    .next()
+                    .expect("Latin output fits in the input byte count")
+                    .write(byte);
+            },
+        ) else {
+            // SAFETY: The failed conversion still owns the native allocation.
+            unsafe { xfree(output.cast()) };
+            return std::ptr::null_mut();
+        };
+
+        let written = len - slots.len();
+        // SAFETY: The allocation contains len + 1 bytes and written <= len.
+        unsafe { output.add(written).write(0) };
+        save_lengths(written, unconverted);
+        return output.cast();
+    }
+
+    let finish = |bytes: &[u8], unconverted| {
+        let result = copy_native_string(bytes);
+        save_lengths(bytes.len(), unconverted);
         result
     };
     // SAFETY: The caller supplies the initialized converter and readable input.
@@ -1741,6 +1808,7 @@ mod tests {
     use super::CONV_ICONV;
     use super::CONV_NONE;
     use super::CONV_TO_LATIN1;
+    use super::CONV_TO_LATIN9;
     use super::CONV_TO_UTF8;
     use super::NativeCharInfo;
     use super::NativeConverter;
@@ -1772,6 +1840,7 @@ mod tests {
     use super::utf_fold;
     use super::utf_ptr2cells;
     use super::utf_strnicmp;
+    use super::xfree;
 
     /// Built-in Latin converters retain their native tags and expansion factors.
     #[test]
@@ -1862,15 +1931,6 @@ mod tests {
     /// The built-in dispatcher preserves counted NULs, strict errors, and tail lengths.
     #[test]
     fn conversion_dispatch_preserves_counted_latin_results() {
-        unsafe extern "C" {
-            /// Releases an allocation produced by the native converter.
-            ///
-            /// # Safety
-            ///
-            /// The pointer must identify a live allocation owned by the caller.
-            fn xfree(ptr: *mut libc::c_void);
-        }
-
         for (kind, input, strict, expected, tail) in [
             (
                 CONV_9_TO_UTF8,
@@ -1879,8 +1939,22 @@ mod tests {
                 Some("€\0Z".as_bytes()),
                 99,
             ),
+            (
+                CONV_TO_LATIN9,
+                "€\0Z".as_bytes(),
+                true,
+                Some(b"\xa4\0Z".as_slice()),
+                99,
+            ),
+            (
+                CONV_TO_LATIN1,
+                b"A\0Z".as_slice(),
+                true,
+                Some(b"A\0Z".as_slice()),
+                99,
+            ),
             (CONV_TO_LATIN1, b"A\xe2(", false, Some(b"A".as_slice()), 2),
-            (CONV_TO_LATIN1, "界".as_bytes(), true, None, 99),
+            (CONV_TO_LATIN1, "A界".as_bytes(), true, None, 99),
         ] {
             let converter = NativeConverter {
                 kind,

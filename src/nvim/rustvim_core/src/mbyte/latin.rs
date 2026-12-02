@@ -79,14 +79,9 @@ pub(super) enum LatinEncodeError {
     },
 }
 
-/// Encodes Neovim-compatible UTF-8 within the supplied byte slice.
-/// Combining marks are skipped. Strict mode rejects unrepresentable values.
-/// Lossy conversion uses replacements sized by the editor's cell-width policy.
-/// If requested, a short malformed sequence can be reported as unconverted,
-/// following the native converter's tail rule.
+/// Encodes UTF-8 for a Rust caller, borrowing ASCII input.
 ///
 /// # Errors
-///
 /// Returns an error for an illegal leading byte or an unrepresentable value
 /// in strict mode.
 fn encode<'a>(
@@ -94,7 +89,7 @@ fn encode<'a>(
     input: &'a [u8],
     strict: bool,
     report_unconverted: bool,
-    mut cells: impl FnMut(u32) -> usize,
+    cells: impl FnMut(u32) -> usize,
 ) -> Result<LatinConversion<'a>, LatinEncodeError> {
     if input.is_ascii() {
         return Ok(LatinConversion {
@@ -104,13 +99,35 @@ fn encode<'a>(
     }
 
     let mut bytes = Vec::with_capacity(input.len());
+    let unconverted = encode_to(encoding, input, strict, report_unconverted, cells, |byte| {
+        bytes.push(byte);
+    })?;
+    Ok(LatinConversion {
+        bytes: Cow::Owned(bytes),
+        unconverted,
+    })
+}
+
+/// Emits the Latin bytes and returns the length of any reported input tail.
+/// ASCII and malformed byte fallbacks emit at most one byte per input byte.
+/// Multibyte sequences consume at least two bytes and emit at most two.
+/// Combining marks are skipped and replacements follow the editor's cell widths.
+///
+/// # Errors
+/// Returns an error for an illegal leading byte or an unrepresentable value
+/// in strict mode. The writer may already have received a partial result.
+pub(super) fn encode_to(
+    encoding: LatinEncoding,
+    input: &[u8],
+    strict: bool,
+    report_unconverted: bool,
+    mut cells: impl FnMut(u32) -> usize,
+    mut write: impl FnMut(u8),
+) -> Result<Option<usize>, LatinEncodeError> {
     let mut remaining = input;
-    let unconverted = loop {
-        let Some((&first, rest)) = remaining.split_first() else {
-            break None;
-        };
+    while let Some((&first, rest)) = remaining.split_first() {
         if first.is_ascii() {
-            bytes.push(first);
+            write(first);
             remaining = rest;
             continue;
         }
@@ -124,22 +141,22 @@ fn encode<'a>(
                 if report_unconverted
                     && sequence_len(first).is_ok_and(|width| width > remaining.len())
                 {
-                    break Some(remaining.len());
+                    return Ok(Some(remaining.len()));
                 }
-                bytes.push(first);
+                write(first);
                 remaining = rest;
                 continue;
             }
             Err(DecodeError::IncompleteSequence { .. }) => {
                 // Use the lead-byte fallback of native NUL-terminated input.
-                bytes.push(first);
-                break None;
+                write(first);
+                break;
             }
             Err(error) => return Err(error.into()),
         };
 
         if let Some(byte) = encoding.encode_byte(value) {
-            bytes.push(byte);
+            write(byte);
             continue;
         }
         if char::from_u32(value).is_some_and(is_legacy_composing) {
@@ -155,16 +172,12 @@ fn encode<'a>(
         } else {
             value
         };
-        bytes.push(0xbf);
+        write(0xbf);
         if cells(width_value) > 1 {
-            bytes.push(b'?');
+            write(b'?');
         }
-    };
-
-    Ok(LatinConversion {
-        bytes: Cow::Owned(bytes),
-        unconverted,
-    })
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
