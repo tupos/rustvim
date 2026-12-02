@@ -18,6 +18,8 @@ The Rust source walkthrough explains individual modules, beginning with
 the [library root](rust/lib.md). Chapters for files within a module are
 grouped beneath that module in the table of contents.
 
+For terms used across the chapters, see the [glossary](glossary.md).
+
 All source paths are relative to the repository root. The walkthrough
 covers the files listed in the table of contents and grows as more
 components are documented.
