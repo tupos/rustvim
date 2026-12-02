@@ -433,6 +433,13 @@ unsafe fn read_cluster_len(input: *const u8, limit: usize, arabic_ligatures: boo
     }
     // SAFETY: A positive limit guarantees the first readable byte.
     let first = unsafe { *input };
+    if first == 0 {
+        return 0;
+    }
+    // SAFETY: A non-NUL ASCII byte has a readable successor when limit exceeds one.
+    if first.is_ascii() && (limit == 1 || unsafe { *input.add(1) }.is_ascii()) {
+        return 1;
+    }
     let width = sequence_len(first).unwrap_or(1).min(limit);
     // SAFETY: width is in 1..=6, within the limit, and reads stop at invalid bytes.
     let initial = unsafe { read_prefix(input, width) };
@@ -708,15 +715,17 @@ mod tests {
         }
     }
 
-    /// Stops before incomplete tails and converts an incomplete first sequence to one byte.
+    /// Handles ASCII boundaries and incomplete sequences within the supplied bound.
     #[test]
     fn cluster_adapter_handles_bounded_prefixes() {
         for (input, expected) in [
+            (b"ab".as_slice(), 1),
+            (b"a\0".as_slice(), 1),
             (&[0xf0_u8][..], 1),
             (&[b'e', 0xcc][..], 1),
             (&[b'e', 0xcc, 0x81][..], 3),
         ] {
-            // SAFETY: The explicit bound fits each initialized array without a NUL.
+            // SAFETY: The entire bounded prefix is initialized.
             assert_eq!(
                 unsafe { read_cluster_len(input.as_ptr(), input.len(), false) },
                 expected
