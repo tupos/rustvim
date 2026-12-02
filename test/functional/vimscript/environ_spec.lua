@@ -32,7 +32,7 @@ describe('vim.fn.environ()', function()
       setenv(name, value)
       eq(value, eval('$' .. name))
       eq(1, exists('$' .. name))
-      eq(value .. '/file', n.fn.expand('$' .. name .. '/file'))
+      eq(value .. n.get_pathsep() .. 'file', n.fn.expand('$' .. name .. '/file'))
     end
     setenv('NVIM_CATEGORY_BASE', 'base')
     setenv('NVIM_CATEGORY_BASE🌾', 'decoy')
