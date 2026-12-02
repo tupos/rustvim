@@ -3186,13 +3186,17 @@ describe('TUI', function()
       retry(nil, nil, function()
         eq({ true, 9 }, { child_session:request('nvim_eval', '&lines') })
       end)
-      child_session:request('nvim_exec2', [[
+      child_session:request(
+        'nvim_exec2',
+        [[
         set mouse=a mousescroll=ver:1,hor:1 nowrap
         set statusline=PATCH-STATUS
         botright 2new
         setlocal statusline=BOTTOM-STATUS
         wincmd k
-      ]], {})
+      ]],
+        {}
+      )
       eq({ true, 4 }, { child_session:request('nvim_win_get_height', 0) })
       child_session:request('nvim_buf_set_lines', 0, 0, -1, true, {
         'plain 1',
