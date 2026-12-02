@@ -530,7 +530,7 @@ static int nlua_stricmp(lua_State *const lstate) FUNC_ATTR_NONNULL_ALL
 /// With a NULL length, use Vimscript's NUL-terminated input and conversion rules.
 /// Otherwise use *length input bytes and update *length with the output size.
 char *rustvim_script_iconv(const char *input, const char *from, const char *to, size_t *length)
-  REAL_FATTR_NONNULL_ARG(1, 2, 3) REAL_FATTR_WARN_UNUSED_RESULT;
+REAL_FATTR_NONNULL_ARG(1, 2, 3) REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Convert string from one encoding to another
 static int nlua_iconv(lua_State *lstate)

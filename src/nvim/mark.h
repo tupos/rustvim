@@ -16,7 +16,7 @@
 
 /// Adjusts a mark's byte column and virtual offset for the supplied line.
 pos_T rustvim_adjust_mark_position(const char *line, colnr_T len, pos_T mark)
-  REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
+REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Convert mark name to the offset
 static inline int mark_global_index(const char name)

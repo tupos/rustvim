@@ -67,7 +67,8 @@ DLLEXPORT void mb_utflen(const char *s, size_t len, size_t *codepoints, size_t *
 /// Converts a character index; returns -1 when it is out of range.
 /// Uses the same partial-codepoint rule as mb_utflen().
 /// Returned byte offsets never exceed len.
-DLLEXPORT ssize_t mb_utf_index_to_bytes(const char *s, size_t len, size_t index, bool use_utf16_units)
+DLLEXPORT ssize_t mb_utf_index_to_bytes(const char *s, size_t len, size_t index,
+                                        bool use_utf16_units)
   REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
 /// Finds the containing codepoint; malformed bytes have offsets { 0, 1 }.
 /// base limits backward lookup; p_len limits bytes starting at p_in.
@@ -140,19 +141,20 @@ DLLEXPORT char *get_encoding_name(expand_T *xp, int idx) REAL_FATTR_PURE;
 DLLEXPORT int convert_setup(vimconv_T *vcp, char *from, char *to) REAL_FATTR_NONNULL_ARG(1);
 /// Sets up conversion with independent wide-encoding handling for each name.
 DLLEXPORT int convert_setup_ext(vimconv_T *vcp, char *from, bool from_unicode_is_utf8, char *to,
-                               bool to_unicode_is_utf8)
-  REAL_FATTR_NONNULL_ARG(1);
+                                bool to_unicode_is_utf8)
+REAL_FATTR_NONNULL_ARG(1);
 /// Converts *lenp bytes, or a NUL-terminated string when lenp is NULL.
 /// The caller frees the result with xfree(). Failure returns NULL and leaves lenp unchanged.
 DLLEXPORT char *string_convert(const vimconv_T *vcp, char *ptr, size_t *lenp);
 /// Also reports an incomplete input tail when unconvlenp is supplied.
-DLLEXPORT char *string_convert_ext(const vimconv_T *vcp, char *ptr, size_t *lenp, size_t *unconvlenp);
+DLLEXPORT char *string_convert_ext(const vimconv_T *vcp, char *ptr, size_t *lenp,
+                                   size_t *unconvlenp);
 
 /// Opens a converter after removing any Vim-specific encoding prefix.
 DLLEXPORT void *my_iconv_open(char *to, char *from) REAL_FATTR_NONNULL_ALL;
 /// Converts one chunk or resets shift state when input and input_left are NULL.
-size_t rustvim_iconv(iconv_t descriptor, const char **input, size_t *input_left,
-                     char **output, size_t *output_left);
+size_t rustvim_iconv(iconv_t descriptor, const char **input, size_t *input_left, char **output,
+                     size_t *output_left);
 /// Releases a converter opened by my_iconv_open().
 int rustvim_iconv_close(iconv_t descriptor);
 
@@ -163,7 +165,8 @@ DLLEXPORT bool utf_allow_break_before(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UN
 /// Returns true when a formatted line can end with this value.
 DLLEXPORT bool utf_allow_break_after(int c) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
 /// Returns true when wrapping can split between the two values.
-DLLEXPORT bool utf_allow_break(int first, int second) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
+DLLEXPORT bool utf_allow_break(int first,
+                               int second) REAL_FATTR_CONST REAL_FATTR_WARN_UNUSED_RESULT;
 
 /// Returns the uppercase equivalent under the current 'casemap' and locale.
 DLLEXPORT int mb_toupper(int c);
@@ -205,7 +208,7 @@ DLLEXPORT bool utf_isalnum(int c) REAL_FATTR_CONST;
 /// Checks character pointers with optional native-compatible grapheme state.
 /// Raw ASCII at p2 returns false without changing state.
 DLLEXPORT bool utf_composinglike(const char *p1, const char *p2, GraphemeState *state)
-  REAL_FATTR_NONNULL_ARG(1, 2);
+REAL_FATTR_NONNULL_ARG(1, 2);
 /// Checks decoded values; NULL state selects pair-local rules.
 DLLEXPORT bool utf_iscomposing(int c1, int c2, GraphemeState *state);
 
@@ -251,7 +254,7 @@ DLLEXPORT ClusterInfo utf_ClusterInfo(StrCharInfo cur) REAL_FATTR_PURE;
 /// Measures one counted cluster, including embedded NULs, and updates size.
 /// cur describes the first character; size must include its positive length.
 DLLEXPORT ClusterInfo utf_ClusterInfo_len(StrCharInfo cur, int *size)
-  REAL_FATTR_NONNULL_ARG(2);
+REAL_FATTR_NONNULL_ARG(2);
 
 /// Measures one cluster in a positive byte count and subtracts its bytes from size.
 ClusterInfo rustvim_cluster_info_len(const char *text, int *size) REAL_FATTR_NONNULL_ALL;
