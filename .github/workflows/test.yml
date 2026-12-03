@@ -103,6 +103,8 @@ jobs:
           cmake --build .deps -j"$(nproc)"
 
       - name: Lint C
+        env:
+          VIMRUNTIME: ${{ github.workspace }}/runtime
         run: |
           set -eu
           cmake --preset ci
