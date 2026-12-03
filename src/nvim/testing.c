@@ -18,6 +18,7 @@
 #include "nvim/garray_defs.h"
 #include "nvim/gettext_defs.h"
 #include "nvim/globals.h"
+#include "nvim/grid.h"
 #include "nvim/hashtab.h"
 #include "nvim/hashtab_defs.h"
 #include "nvim/macros_defs.h"
@@ -780,4 +781,14 @@ void f_test_write_list_log(typval_T *const argvars, typval_T *const rettv, EvalF
   if (fname == NULL) {
     return;
   }
+}
+
+/// Exposes cluster width and screen-character encoding to the native tests.
+schar_T unittest_schar_from_cluster(const char *buf, int *firstc, int *cells)
+{
+  StrCharInfo ci = utf_ptr2StrCharInfo(buf);
+  ClusterInfo cli = utf_ClusterInfo(ci);
+  *firstc = ci.chr.value;
+  *cells = cli.cells;
+  return ci.chr.value >= 0 ? schar_from_cluster(ci, cli) : 0;
 }

@@ -2689,6 +2689,27 @@ describe('lua stdlib', function()
       )
     end)
 
+    it('preserves the script APIs when conversion is disabled', function()
+      eq(
+        { 'hello', 'hello', true, '' },
+        exec_lua [[
+          return {
+            vim.fn.iconv('hello', '8bit-utf8', 'UTF-8'),
+            vim.fn.iconv('hello', '__rustvim_unknown_encoding__', 'utf-8'),
+            vim.iconv('hello', '8bit-utf8', 'UTF-8') == nil,
+            vim.iconv('', '__rustvim_unknown_encoding__', 'utf-8'),
+          }
+        ]]
+      )
+    end)
+
+    it('coerces Vimscript iconv arguments independently', function()
+      eq('42', fn.iconv(42, 'utf-8', 'utf-8'))
+      eq('42', fn.iconv(42, -1, -2))
+      eq('', eval([[iconv(v:_null_string, 'utf-8', 'utf-8')]]))
+      t.matches('E730:', t.pcall_err(fn.iconv, { 1 }, 'utf-8', 'utf-8'))
+    end)
+
     it('can handle strings with NUL bytes', function()
       eq(
         7,

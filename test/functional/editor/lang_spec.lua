@@ -18,6 +18,15 @@ describe('gu and gU', function()
     expect('ii')
   end)
 
+  it('changes ASCII case with the C locale mapping', function()
+    command('language ctype C')
+    for _, casemap in ipairs({ '', 'internal' }) do
+      command('set casemap=' .. casemap)
+      eq('II', eval("toupper('iI')"))
+      eq('ii', eval("tolower('iI')"))
+    end
+  end)
+
   describe('works in Turkish locale', function()
     clear()
 

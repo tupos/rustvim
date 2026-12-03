@@ -1,11 +1,12 @@
 //! C boundary adapters for screen-character operations.
 
+use rustvim_unicode::decoding::DecodeError;
+
 use super::super::GlyphMapping;
 use super::super::MAX_SCHAR_SIZE;
 use super::super::NULL_TERMINATOR;
 use super::super::TextGlyph;
 use super::super::VimSCharT;
-use super::super::check_chars_options;
 use super::super::decor_check_invalid_glyphs;
 use super::super::lock_glyph_mapping;
 use super::super::schar_cells_impl;
@@ -13,6 +14,7 @@ use super::super::schar_from_bytes;
 use super::super::schar_get_first_codepoint_impl;
 use super::super::schar_len_impl;
 use super::super::schar_to_ascii;
+use crate::option::check_chars_options;
 
 /// Constructs a screen character from an already decoded cluster.
 ///
@@ -84,7 +86,9 @@ pub extern "C" fn schar_cache_clear_if_full() -> bool {
 pub extern "C" fn schar_cache_clear() {
     unsafe { decor_check_invalid_glyphs() };
     lock_glyph_mapping().clear();
-    if unsafe { check_chars_options() } {
+    // SAFETY: Cache clearing runs on the editor thread with initialized options.
+    let error = unsafe { check_chars_options() };
+    if !error.is_null() {
         panic!("Erroc checking chars options");
     }
 }
@@ -138,10 +142,19 @@ pub extern "C" fn schar_cells(sc: VimSCharT) -> libc::c_int {
     schar_cells_impl(sc, &glyph_mapping)
 }
 
+/// Returns zero for an empty glyph and the first byte for malformed input.
 #[unsafe(no_mangle)]
 pub extern "C" fn schar_get_first_codepoint(sc: VimSCharT) -> libc::c_int {
     let glyph_mapping = lock_glyph_mapping();
-    schar_get_first_codepoint_impl(sc, &glyph_mapping)
+    match schar_get_first_codepoint_impl(sc, &glyph_mapping) {
+        Ok(decoded) => decoded.value as libc::c_int,
+        Err(DecodeError::EmptyInput) => 0,
+        Err(_) => {
+            let glyph = glyph_mapping.resolve(sc);
+            // Every decoding error other than EmptyInput has a leading byte.
+            libc::c_int::from(glyph.as_bytes()[0])
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -160,4 +173,40 @@ pub extern "C" fn schar_get_ascii(sc: VimSCharT) -> libc::c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn schar_from_char(c: libc::c_int) -> VimSCharT {
     super::super::schar_from_char(c)
+}
+
+/// Checks that the native test helper preserves its first-value markers.
+#[cfg(test)]
+mod tests {
+    use super::VimSCharT;
+
+    unsafe extern "C" {
+        /// Returns the screen character and writes its first value and width.
+        ///
+        /// # Safety
+        /// buf must be readable through its NUL terminator. Both output
+        /// pointers must be writable and disjoint from each other and buf.
+        fn unittest_schar_from_cluster(
+            buf: *const libc::c_char,
+            firstc: *mut libc::c_int,
+            cells: *mut libc::c_int,
+        ) -> VimSCharT;
+    }
+
+    /// Empty input and invalid sequences preserve their native first-value markers.
+    #[test]
+    fn cluster_adapter_preserves_native_error_markers() {
+        for (input, expected) in [
+            (c"", 0),
+            (c"\x80\x80", i32::MIN + 0x2080),
+            (c"\xff", -1),
+            (c"\xe2", -1),
+        ] {
+            let mut first = 123;
+            let mut cells = 0;
+            // SAFETY: Each input is terminated and both outputs are writable locals.
+            let glyph = unsafe { unittest_schar_from_cluster(input.as_ptr(), &mut first, &mut cells) };
+            assert_eq!((glyph, first), (0, expected));
+        }
+    }
 }

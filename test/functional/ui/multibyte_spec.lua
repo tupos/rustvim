@@ -22,6 +22,75 @@ describe('multibyte rendering', function()
     screen = Screen.new(60, 6, { rgb = true })
   end)
 
+  it('preserves native Unicode word classes', function()
+    command('set iskeyword=@,48-57,_,192-255')
+    for _, case in ipairs({
+      { 0x20, 0 },
+      { 0xa0, 0 },
+      { 0x41, 2 },
+      { 0xe9, 2 },
+      { 0x37e, 1 },
+      { 0x1680, 0 },
+      { 0x200b, 0 },
+      { 0x203c, 3 },
+      { 0x2070, 0x2070 },
+      { 0x2080, 0x2080 },
+      { 0x2800, 0x2800 },
+      { 0x3040, 0x3040 },
+      { 0x30a0, 0x30a0 },
+      { 0x4e00, 0x4e00 },
+      { 0xac00, 0xac00 },
+      { 0x1f02c, 1 },
+      { 0x1f1e6, 3 },
+      { 0x1f600, 3 },
+      { 0x30000, 2 },
+    }) do
+      eq(case[2], fn.charclass(fn.nr2char(case[1])), string.format('U+%04X', case[1]))
+    end
+  end)
+
+  it('charclass handles empty, null, and non-string arguments', function()
+    eq(0, fn.charclass(''))
+    eq(0, fn.eval('charclass(v:_null_string)'))
+    t.matches('E1174: String required for argument 1', t.pcall_err(fn.charclass, 42))
+  end)
+
+  it('word motions distinguish script groups and emoji', function()
+    api.nvim_buf_set_lines(0, 0, -1, true, { 'abcあア漢😀xyz' })
+    feed('gg0')
+    for _, column in ipairs({ 3, 6, 9, 12, 16 }) do
+      feed('w')
+      eq({ 1, column }, api.nvim_win_get_cursor(0))
+    end
+    for _, column in ipairs({ 12, 9, 6, 3, 0 }) do
+      feed('b')
+      eq({ 1, column }, api.nvim_win_get_cursor(0))
+    end
+  end)
+
+  it('word motions and keyword matching use the current buffer keyword table', function()
+    local first = api.nvim_get_current_buf()
+    local second = api.nvim_create_buf(true, false)
+    for _, buffer in ipairs({ first, second }) do
+      api.nvim_buf_set_lines(buffer, 0, -1, true, { 'foo-bar é-x' })
+    end
+    api.nvim_set_option_value('iskeyword', '@,192-255', { buf = first })
+    api.nvim_set_option_value('iskeyword', '@,192-255,-', { buf = second })
+
+    for _, case in ipairs({
+      { first, 1, 'foo', 3 },
+      { second, 2, 'foo-bar', 8 },
+      { first, 1, 'foo', 3 },
+    }) do
+      api.nvim_set_current_buf(case[1])
+      eq(case[2], fn.charclass('-'))
+      eq(2, fn.charclass('é'))
+      eq(case[3], fn.matchstr('foo-bar', [[\k\+]]))
+      feed('gg0w')
+      eq({ 1, case[4] }, api.nvim_win_get_cursor(0))
+    end
+  end)
+
   it('works with composed char at start of line', function()
     insert([[
       ̊
@@ -67,9 +136,24 @@ describe('multibyte rendering', function()
         eq(prefix .. expected .. '!', api.nvim_get_current_line(), context .. ' x')
 
         api.nvim_set_current_line(prefix .. case.text)
-        feed('A<BS><Esc>')
+        feed('A<BS>')
         eq(prefix .. expected, api.nvim_get_current_line(), context .. ' Backspace')
+        eq({ 1, #prefix + #expected }, api.nvim_win_get_cursor(0), context .. ' Backspace cursor')
+        feed('<Esc>')
       end
+    end
+  end)
+
+  it('keeps pair-only Backspace cursor adjustment for a leading Indic linker', function()
+    command('set backspace=indent,eol,start')
+    local linker = fn.nr2char(0x94d)
+    for _, enabled in ipairs({ false, true }) do
+      api.nvim_set_option_value('delcombine', enabled, {})
+      api.nvim_set_current_line(linker .. 'क')
+      feed('A<BS>')
+      eq(enabled and linker or '', api.nvim_get_current_line())
+      eq({ 1, 0 }, api.nvim_win_get_cursor(0))
+      feed('<Esc>')
     end
   end)
 
@@ -403,6 +487,145 @@ describe('multibyte rendering', function()
       {1:~                                                           }|*2
                                                 3,20-18        All|
     ]])
+  end)
+
+  it('virtual text uses current emoji and cell-width settings', function()
+    command('set emoji ambiwidth=single')
+    local namespace = api.nvim_create_namespace('cluster-width-policy')
+    api.nvim_buf_set_extmark(0, namespace, 0, 0, {
+      virt_text = { { '¡❤️ｶﾞทำ界!' } },
+      virt_text_pos = 'overlay',
+    })
+
+    local function expect_cells(expected)
+      screen:expect(function()
+        local actual = {}
+        for column = 1, #expected do
+          actual[column] = screen._grids[1].rows[1][column].text
+        end
+        eq(expected, actual)
+      end)
+    end
+
+    expect_cells({ '¡', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    command('set noemoji')
+    expect_cells({ '¡', '❤️', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    command('set ambiwidth=double')
+    expect_cells({ '¡', '', '❤️', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    command('set emoji')
+    expect_cells({ '¡', '', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '', '!', ' ' })
+
+    fn.setcellwidths({ { 0xa1, 0xa1, 1 }, { 0x754c, 0x754c, 1 } })
+    expect_cells({ '¡', '❤️', '', 'ｶﾞ', '', 'ทำ', '', '界', '!', ' ' })
+  end)
+
+  it('single codepoint widths follow options and user overrides', function()
+    for _, options in ipairs({
+      { 'noemoji', 'single', 1, 1 },
+      { 'emoji', 'single', 1, 2 },
+      { 'noemoji', 'double', 2, 1 },
+      { 'emoji', 'double', 2, 2 },
+    }) do
+      command('set ' .. options[1] .. ' ambiwidth=' .. options[2])
+      eq(options[3], fn.strwidth('¡'))
+      eq(options[3], fn.strwidth('🅰'))
+      eq(options[4], fn.strwidth('🇦'))
+      eq(2, fn.strwidth('界'))
+      eq(1, fn.strwidth('❤'))
+      eq(4, fn.strwidth(fn.nr2char(0x81)))
+      eq(6, fn.strwidth(fn.nr2char(0xfeff)))
+
+      fn.setcellwidths({
+        { 0xa1, 0xa1, 1 },
+        { 0x754c, 0x754c, 1 },
+        { 0x1f1e6, 0x1f1e6, 1 },
+        { 0x81, 0x81, 2 },
+        { 0xfeff, 0xfeff, 2 },
+      })
+      eq(1, fn.strwidth('¡'))
+      eq(1, fn.strwidth('界'))
+      eq(1, fn.strwidth('🇦'))
+      eq(4, fn.strwidth(fn.nr2char(0x81)))
+      eq(6, fn.strwidth(fn.nr2char(0xfeff)))
+      fn.setcellwidths({})
+    end
+  end)
+
+  it('cell width overrides retain sorted ranges and large endpoints', function()
+    fn.setcellwidths({
+      { 0x1337, 0x1339, 2 },
+      { 9999, 10000, 1 },
+      { 0x1330, 0x1330, 2 },
+    })
+    eq({
+      { 0x1330, 0x1330, 2 },
+      { 0x1337, 0x1339, 2 },
+      { 9999, 10000, 1 },
+    }, fn.getcellwidths())
+    eq(2, fn.strwidth(fn.nr2char(0x1330)))
+    eq(1, fn.strwidth(fn.nr2char(0x1336)))
+    eq(2, fn.strwidth(fn.nr2char(0x1339)))
+
+    command('call setcellwidths([[0x100000000, 0x7fffffffffffffff, 2]])')
+    eq('[[4294967296, 9223372036854775807, 2]]', fn.eval('string(getcellwidths())'))
+    fn.setcellwidths({})
+    eq({}, fn.getcellwidths())
+    eq(1, fn.strwidth(fn.nr2char(0x1330)))
+  end)
+
+  it('cell width overrides report overlaps after validating list entries', function()
+    local previous = { { 0x1330, 0x1330, 2 } }
+    fn.setcellwidths(previous)
+    local replacement = { { 0x122, 0x123, 2 }, { 0x111, 0x122, 1 } }
+
+    t.matches('E1113: Overlapping ranges for 0x122', t.pcall_err(fn.setcellwidths, replacement))
+    eq(previous, fn.getcellwidths())
+
+    replacement[3] = { 0x132 }
+    t.matches(
+      'E1110: List item 2 does not contain 3 numbers',
+      t.pcall_err(fn.setcellwidths, replacement)
+    )
+    eq(previous, fn.getcellwidths())
+  end)
+
+  it('cell width overrides validate the list and its numeric prefixes in order', function()
+    t.matches('E714:', t.pcall_err(fn.setcellwidths, 42))
+    t.matches('E714:', t.pcall_err(command, 'call setcellwidths(v:_null_list)'))
+    t.matches('E1109:', t.pcall_err(fn.setcellwidths, { 42 }))
+    t.matches('E1114:', t.pcall_err(fn.setcellwidths, { { 0x33 } }))
+    t.matches('E1111:', t.pcall_err(fn.setcellwidths, { { 0x101, 0x100 } }))
+    t.matches('E1112:', t.pcall_err(fn.setcellwidths, { { 0x100, 0x101, 3, 4 } }))
+
+    fn.setcellwidths({ { 0x100, 0x101, 1, 'ignored', 4 } })
+    eq({ { 0x100, 0x101, 1 } }, fn.getcellwidths())
+  end)
+
+  it('cell width overrides roll back rejected replacements and clearing', function()
+    command('set ambiwidth=single listchars=nbsp:¡ fillchars=vert:│')
+    local previous = { { 0x754c, 0x754c, 1 } }
+    fn.setcellwidths(previous)
+    t.matches('E834:', t.pcall_err(fn.setcellwidths, { { 0xa1, 0xa1, 2 } }))
+    eq(previous, fn.getcellwidths())
+    t.matches('E835:', t.pcall_err(fn.setcellwidths, { { 0x2502, 0x2502, 2 } }))
+    eq(previous, fn.getcellwidths())
+    eq(1, fn.strwidth('界'))
+
+    command('set listchars& fillchars& ambiwidth=double')
+    previous = { { 0xa1, 0xa1, 1 }, { 0x2502, 0x2502, 1 } }
+    fn.setcellwidths(previous)
+    command('set listchars=nbsp:¡ fillchars=vert:│')
+    t.matches('E834:', t.pcall_err(fn.setcellwidths, {}))
+    eq(previous, fn.getcellwidths())
+    command('set listchars&')
+    t.matches('E835:', t.pcall_err(fn.setcellwidths, {}))
+    eq(previous, fn.getcellwidths())
+    command('set fillchars&')
+    fn.setcellwidths({})
+    eq({}, fn.getcellwidths())
   end)
 
   it('renders a line ending in an invalid multibyte sequence', function()

@@ -7,6 +7,7 @@ edition = "2024"
 rust_os = { path = "../rust_os" }
 rustvim_core = { path = "../rustvim_core" }
 rustvim_tracing = { path = "../rustvim_tracing" }
+rustvim_unicode = { path = "../rustvim_unicode" }
 
 [lib]
 crate-type = ["staticlib"]

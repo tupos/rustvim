@@ -3,6 +3,14 @@ use std::error::Error;
 use crate::defines::{self};
 use crate::eval;
 
+unsafe extern "C" {
+    /// Checks listchars and fillchars, returning an error message or a null pointer.
+    ///
+    /// # Safety
+    /// Call on the editor thread with initialized window and option state.
+    pub(crate) fn check_chars_options() -> *const libc::c_char;
+}
+
 pub struct OptFlags;
 
 impl OptFlags {

@@ -63,6 +63,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rustvim_tracing",
+ "rustvim_unicode",
  "thiserror",
 ]
 
@@ -73,6 +74,7 @@ dependencies = [
  "rust_os",
  "rustvim_core",
  "rustvim_tracing",
+ "rustvim_unicode",
 ]
 
 [[package]]
@@ -83,6 +85,14 @@ dependencies = [
  "rust_os",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "rustvim_unicode"
+version = "0.1.0"
+dependencies = [
+ "thiserror",
+ "unicode-segmentation",
 ]
 
 [[package]]
@@ -169,3 +179,8 @@ name = "unicode-ident"
 version = "1.0.26"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d245f478577f809a851594d02313b640fb437e0bb33866753cff937863096954"
+
+[[package]]
+name = "unicode-segmentation"
+version = "1.13.3"
+source = "git+https://github.com/unicode-rs/unicode-segmentation?rev=afe6c8e63f627b09b0cb26801fc9c934d06e41d6#afe6c8e63f627b09b0cb26801fc9c934d06e41d6"

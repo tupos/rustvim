@@ -25,6 +25,163 @@ describe('mbyte', function()
 
   before_each(function() end)
 
+  describe('utf_char2cells', function()
+    itp('preserves signed shortcuts, escape widths, and legacy values', function()
+      for _, case in ipairs({
+        { -0x80000000, 1 },
+        { -1, 1 },
+        { 0, 1 },
+        { 0x09, 1 },
+        { 0x7f, 1 },
+        { 0x80, 4 },
+        { 0x9f, 4 },
+        { 0xa0, 1 },
+        { 0x903, 1 },
+        { 0x200d, 6 },
+        { 0x2764, 1 },
+        { 0x754c, 2 },
+        { 0xd800, 6 },
+        { 0xffff, 6 },
+        { 0x1f33e, 2 },
+        { 0x110000, 1 },
+        { 0x7fffffff, 1 },
+      }) do
+        eq(case[2], lib.utf_char2cells(case[1]), string.format('value %x', case[1]))
+      end
+    end)
+  end)
+
+  describe('utf_ambiguous_width', function()
+    itp('preserves ambiguity, emoji, and immediate VS16 handling', function()
+      local vs16 = to_string({ 0xef, 0xb8, 0x8f })
+      for index, case in ipairs({
+        { '', false },
+        { 'A', false },
+        { '界', false },
+        { 'α', true },
+        { '©', true },
+        { '🌾', true },
+        { '🇦', true },
+        { 'A' .. vs16, true },
+        { 'Á' .. vs16, false },
+        { 'A\0' .. vs16, false },
+        { to_string({ 0xff }) .. vs16, true },
+        { to_string({ 0xf0 }) .. vs16, true },
+      }) do
+        eq(case[2], lib.utf_ambiguous_width(to_cstr(case[1])), 'case ' .. index)
+      end
+    end)
+  end)
+
+  describe('utf_ClusterInfo', function()
+    local function scan(text, first_value, first_len)
+      local input = to_cstr(text)
+      local current = ffi.new('StrCharInfo')
+      current.ptr = input
+      current.chr.value = first_value
+      current.chr.len = first_len
+      local cluster = lib.utf_ClusterInfo(current)
+      return {
+        tonumber(cluster.next.ptr - ffi.cast('const char *', input)),
+        cluster.next.chr.value,
+        cluster.next.chr.len,
+        cluster.cells,
+        cluster.first_compose,
+      }
+    end
+
+    itp('returns the next character, including a terminating NUL', function()
+      -- Results: consumed bytes, next value/length, cells, leading space.
+      eq({ 3, 0x78, 1, 1, false }, scan('éx', 0x65, 1))
+      eq({ 3, 0, 1, 1, false }, scan('é', 0x65, 1))
+      eq({ 1, 0x1f600, 4, 1, false }, scan('a😀', 0x61, 1))
+      eq({ 4, 0x78, 1, 2, false }, scan('😀x', 0x1f600, 4))
+    end)
+
+    itp('leaves a leading NUL unchanged', function()
+      eq({ 0, 0, 1, lib.dy_escape_width, false }, scan('', 0, 1))
+      eq({ 0, 0, 1, lib.dy_escape_width, false }, scan('\0ignored', 0, 1))
+      eq({ 2, 0x78, 1, lib.dy_escape_width, false }, scan('\xc0\x80x', 0, 2))
+    end)
+
+    itp('preserves malformed lookahead and native markers', function()
+      eq({ 1, -2147483648 + 0x2080, 1, 1, false }, scan('e\x80\x80', 0x65, 1))
+      eq({ 1, -1, 1, 1, false }, scan('e\xfd', 0x65, 1))
+      eq({ 1, 0, 1, 4, false }, scan('\xe2', -1, 1))
+    end)
+
+    itp('preserves leading marks and malformed bases', function()
+      eq({ 2, 0x78, 1, 1, true }, scan('́x', 0x301, 2))
+      eq({ 3, 0x78, 1, 4, false }, scan('\xff́x', -1, 1))
+    end)
+
+    itp('retains the ASCII width conventions of its callers', function()
+      local previous = lib.dy_escape_width
+      for _, escape_width in ipairs({ 2, 4 }) do
+        lib.dy_escape_width = escape_width
+        for _, value in ipairs({ 0x09, 0x1f, 0x7f }) do
+          local text = string.char(value)
+          local input = to_cstr(text)
+          eq({ 1, 0, 1, escape_width, false }, scan(text, value, 1))
+          eq(escape_width, lib.ptr2cells(input))
+          eq(1, lib.utf_ptr2cells(input))
+          eq(escape_width, lib.mb_string2cells(input))
+        end
+      end
+      lib.dy_escape_width = previous
+    end)
+  end)
+
+  describe('utf_ClusterInfo_len', function()
+    local function scan(text, first_value, first_len, limit)
+      local input = to_cstr(text)
+      local current = ffi.new('StrCharInfo')
+      current.ptr = input
+      current.chr.value = first_value
+      current.chr.len = first_len
+      local remaining = ffi.new('int[1]', limit or #text)
+      local cluster = lib.utf_ClusterInfo_len(current, remaining)
+      return {
+        tonumber(cluster.next.ptr - ffi.cast('const char *', input)),
+        remaining[0],
+        cluster.next.chr.value,
+        cluster.next.chr.len,
+        cluster.cells,
+        cluster.first_compose,
+      }
+    end
+
+    itp('returns the next character and remaining byte count', function()
+      -- Results: consumed bytes, remaining bytes, next value/length, cells, leading space.
+      eq({ 3, 1, 0x78, 1, 1, false }, scan('éx', 0x65, 1))
+      eq({ 3, 0, -1, 1, 1, false }, scan('é', 0x65, 1))
+      eq({ 1, 4, 0x1f600, 4, 1, false }, scan('a😀', 0x61, 1))
+      eq({ 4, 1, 0x78, 1, 2, false }, scan('😀x', 0x1f600, 4))
+    end)
+
+    itp('counts NUL bytes using the current escape width', function()
+      local escape_width = lib.dy_escape_width
+      eq({ 1, 1, 0x61, 1, escape_width, false }, scan('\0a', 0, 1))
+      eq(escape_width + 2, lib.mb_string2cells_len(to_cstr('a\0b'), 3))
+    end)
+
+    itp('keeps partial next sequences unconsumed', function()
+      eq({ 1, 1, -1, 1, 1, false }, scan('éx', 0x65, 1, 2))
+      eq({ 1, 1, -1, 1, 1, false }, scan('a😀', 0x61, 1, 2))
+      eq(5, lib.mb_string2cells_len(to_cstr('é'), 2))
+    end)
+
+    itp('preserves native markers without reading beyond the bound', function()
+      eq({ 1, 2, -2147483648 + 0x2080, 1, 1, false }, scan('e\x80\x80', 0x65, 1))
+      eq({ 1, 1, -1, 1, 1, false }, scan('e\x80\x80', 0x65, 1, 2))
+    end)
+
+    itp('preserves leading composing and malformed bases', function()
+      eq({ 2, 1, 0x78, 1, 1, true }, scan('́x', 0x301, 2))
+      eq({ 3, 1, 0x78, 1, 4, false }, scan('\xff́x', -1, 1))
+    end)
+  end)
+
   itp('utf_ptr2char', function()
     -- For strings with length 1 the first byte is returned.
     for c = 0, 255 do
@@ -299,6 +456,51 @@ describe('mbyte', function()
     end)
   end)
 
+  describe('cell widths', function()
+    local function widths(text)
+      local input = to_cstr(text)
+      return {
+        lib.ptr2cells(input),
+        lib.utf_ptr2cells(input),
+        tonumber(lib.mb_string2cells(input)),
+        tonumber(lib.mb_string2cells_len(input, #text)),
+      }
+    end
+
+    itp('preserves ASCII, NUL, and malformed-base conventions', function()
+      local escape_width = lib.dy_escape_width
+      eq({ escape_width, 1, 0, 0 }, widths(''))
+      eq({ escape_width, 1, escape_width, escape_width }, widths('\t'))
+      eq({ escape_width, 1, 0, escape_width + 1 }, widths('\0a'))
+      eq({ 4, 4, 4, 4 }, widths('\xff'))
+      eq({ escape_width, escape_width, escape_width + 1, escape_width + 1 }, widths('\xc0\x80a'))
+    end)
+
+    itp('distinguishes the first cluster from the complete string', function()
+      eq({ 1, 1, 3, 3 }, widths('é漢'))
+      eq({ 2, 2, 3, 3 }, widths('❤️x'))
+      eq({ 4, 4, 5, 5 }, widths('\xff́x'))
+      eq({ 4, 4, 8, 8 }, widths('\xe2\x82'))
+      eq({ 1, 1, 5, 5 }, widths('e\xcc'))
+    end)
+
+    itp('measures only the counted prefix', function()
+      local input = to_cstr('éx')
+      for index, cells in ipairs({ 0, 1, 5, 1, 2 }) do
+        eq(cells, lib.mb_string2cells_len(input, index - 1))
+      end
+    end)
+
+    itp('preserves the native signed count conversion', function()
+      local input = to_cstr('a')
+      eq(0, lib.mb_string2cells_len(input, 0x80000000))
+      eq(0, lib.mb_string2cells_len(input, 0xffffffff))
+      if ffi.sizeof('size_t') > 4 then
+        eq(1, lib.mb_string2cells_len(input, 0x100000001))
+      end
+    end)
+  end)
+
   describe('utf_ptr2cells', function()
     local function check(str, expected)
       -- TODO: rework a better test structure for the new world
@@ -397,6 +599,35 @@ describe('mbyte', function()
 
     check('L̓̉̑̒̌̚ơ̗̌̒̄̀ŕ̈̈̎̐̕è̇̅̄̄̐m̖̟̟̅̄̚', {'L̓̉̑̒̌̚', 'ơ̗̌̒̄̀', 'ŕ̈̈̎̐̕', 'è̇̅̄̄̐', 'm̖̟̟̅̄̚'})
     -- stylua: ignore end
+  end)
+
+  itp('grapheme Arabic joining follows arabicshape and termbidi', function()
+    -- itp runs this option-changing test in its own process.
+    for _, options in ipairs({
+      { arabicshape = false, termbidi = false, joins = false },
+      { arabicshape = true, termbidi = false, joins = true },
+      { arabicshape = false, termbidi = true, joins = false },
+      { arabicshape = true, termbidi = true, joins = false },
+    }) do
+      lib.p_arshape = options.arabicshape
+      lib.p_tbidi = options.termbidi
+      for _, alef in ipairs({
+        { 0x622, 'آ' },
+        { 0x623, 'أ' },
+        { 0x625, 'إ' },
+        { 0x627, 'ا' },
+      }) do
+        eq(false, lib.utf_iscomposing(0x628, alef[1], nil))
+        eq(options.joins, lib.utf_composinglike_pair(to_cstr('ل'), to_cstr(alef[2])))
+        for _, stateful in ipairs({ false, true }) do
+          local state = stateful and ffi.new('GraphemeState[1]') or nil
+          eq(options.joins, lib.utf_iscomposing(0x644, alef[1], state))
+          state = stateful and ffi.new('GraphemeState[1]') or nil
+          eq(options.joins, lib.utf_composinglike(to_cstr('ل'), to_cstr(alef[2]), state))
+        end
+      end
+      eq(true, lib.utf_iscomposing(0x65, 0x301, nil))
+    end
   end)
 
   describe('utf_fold', function()

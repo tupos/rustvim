@@ -374,8 +374,7 @@ static int on_text(const char bytes[], size_t len, void *user)
                                             &grapheme_state));
 
     int scratch = (int)grapheme_len;  // libvterm is staged for replacement, no refactor sorry //B
-    StrCharInfo ci = utf_ptr2StrCharInfo_len((char *)state->grapheme_buf, scratch);
-    ClusterInfo cli = utf_ClusterInfo_len(ci, &scratch);
+    ClusterInfo cli = rustvim_cluster_info_len(state->grapheme_buf, &scratch);
     int width = cli.cells;
 
     if (state->at_phantom || state->pos.col + width > THISROWWIDTH(state)) {

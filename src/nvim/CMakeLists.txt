@@ -31,12 +31,10 @@ target_link_libraries(main_lib INTERFACE ${LUV_LIBRARY})
 find_package(Iconv REQUIRED)
 find_package(Libuv 1.46.0 REQUIRED)
 find_package(Treesitter 0.25.0 REQUIRED)
-find_package(UTF8proc REQUIRED)
 
 target_link_libraries(main_lib INTERFACE
   iconv
-  treesitter
-  utf8proc)
+  treesitter)
 
 if(ENABLE_LIBINTL)
   find_package(Libintl REQUIRED) # Libintl (not Intl) selects our FindLibintl.cmake script. #8464
@@ -842,6 +840,9 @@ endif()
 file(GLOB_RECURSE RUST_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/*.rs"
 )
+file(GLOB_RECURSE RUST_UNICODE_DATA CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/rustvim_unicode/data/*"
+)
 file(GLOB_RECURSE RUST_MANIFESTS CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/Cargo.toml"
 )
@@ -850,7 +851,7 @@ list(APPEND RUST_MANIFESTS
   "${RUST_WORKSPACE_DIR}/Cargo.lock"
   "${RUST_WORKSPACE_DIR}/rust-toolchain.toml"
 )
-set(RUST_DEPENDENCIES ${RUST_SOURCES} ${RUST_MANIFESTS})
+set(RUST_DEPENDENCIES ${RUST_SOURCES} ${RUST_MANIFESTS} ${RUST_UNICODE_DATA})
 
 set(RUST_CARGO_ENV
   "RUSTVIM_BUILD_DIR=${PROJECT_BINARY_DIR}"

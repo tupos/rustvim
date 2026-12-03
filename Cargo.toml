@@ -6,6 +6,7 @@ members = [
   "src/nvim/rustvim_core",
   "src/nvim/rustvim_lib",
   "src/nvim/rustvim_tracing",
+  "src/nvim/rustvim_unicode",
 ]
 
 [workspace.dependencies]
@@ -16,6 +17,11 @@ tracing-subscriber = {
   version = "0.3.23",
   default-features = false,
   features = ["registry"],
+}
+# Unicode 18 support is not yet published on crates.io.
+unicode-segmentation = {
+  git = "https://github.com/unicode-rs/unicode-segmentation",
+  rev = "afe6c8e63f627b09b0cb26801fc9c934d06e41d6",
 }
 
 [profile.release-debinfo]

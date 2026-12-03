@@ -9,6 +9,8 @@ local t = require('test.testutil')
 local describe, it, setup = t.describe, t.it, t.setup
 local insert, source = n.insert, n.source
 local clear, expect = n.clear, n.expect
+local command, fn = n.command, n.fn
+local eq = t.eq
 
 describe('regex with multi-byte', function()
   setup(clear)
@@ -269,5 +271,43 @@ describe('regex with multi-byte', function()
       eng 1 ambi double: 0
       eng 2 ambi single: 0
       eng 2 ambi double: 0]=])
+  end)
+
+  it('preserves composing checks after backtracking literals', function()
+    clear()
+    command('set regexpengine=1')
+    for _, case in ipairs({
+      { text = 'ab́', pattern = 'ab', expected = '' },
+      { text = 'ab́', pattern = [[ab\%C]], expected = 'ab́' },
+      { text = 'ab́', pattern = [[ab\Z]], expected = 'ab' },
+      { text = 'Ab́', pattern = [[ab\c]], expected = '' },
+      { text = 'Ab́', pattern = [[ab\c\Z]], expected = 'Ab' },
+      { text = 'aB漢', pattern = [[ab\c]], expected = 'aB' },
+      { text = 'ab', pattern = 'ab', expected = 'ab' },
+      { text = 'abx', pattern = 'ab', expected = 'ab' },
+      { text = 'ᄀaᅡ', pattern = 'ᄀa', expected = '' },
+      { text = 'ᄀaᅡ', pattern = [[ᄀa\%C]], expected = 'ᄀa' },
+      { text = 'ᄀaᅡ', pattern = [[ᄀa\Z]], expected = 'ᄀa' },
+    }) do
+      eq(case.expected, fn.matchstr(case.text, case.pattern), case.pattern)
+    end
+  end)
+
+  it('preserves stateful clusters beside quantifiers and escaped punctuation', function()
+    clear()
+    command('set regexpengine=1')
+    local zwj = fn.nr2char(0x200d)
+    for _, cluster in ipairs({ 'é̈', '🧑́' .. zwj .. '🌾', '🇦🇽🇧🇾', 'क्ष' }) do
+      local literal = 'x' .. cluster
+      local text = literal:rep(2)
+      for _, pattern in ipairs({
+        [[^\%(]] .. literal .. [[\)\+$]],
+        [[\v^(]] .. literal .. [[)+$]],
+      }) do
+        eq(text, fn.matchstr(text, pattern), pattern)
+      end
+      local pattern = [[^\%(]] .. literal .. [[\)\+\.$]]
+      eq(text .. '.', fn.matchstr(text .. '.', pattern), pattern)
+    end
   end)
 end)

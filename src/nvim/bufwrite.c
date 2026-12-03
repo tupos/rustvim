@@ -177,7 +177,7 @@ static int buf_write_convert_with_iconv(struct bw_info *ip, char **bufp, int *le
     size_t save_len = tolen;
 
     // output the initial shift state sequence
-    iconv(ip->bw_iconv_fd, NULL, NULL, &to, &tolen);
+    rustvim_iconv(ip->bw_iconv_fd, NULL, NULL, &to, &tolen);
 
     // There is a bug in iconv() on Linux (which appears to be
     // wide-spread) which sets "to" to NULL and messes up "tolen".
@@ -189,7 +189,7 @@ static int buf_write_convert_with_iconv(struct bw_info *ip, char **bufp, int *le
   }
 
   // If iconv() has an error, fail.
-  if (iconv(ip->bw_iconv_fd, (void *)&from, &fromlen, &to, &tolen)
+  if (rustvim_iconv(ip->bw_iconv_fd, &from, &fromlen, &to, &tolen)
       == (size_t)-1 && ICONV_ERRNO != ICONV_EINVAL) {
     ip->bw_conv_error = true;
     return -1;
@@ -1873,7 +1873,7 @@ nofail:
   xfree(fenc_tofree);
   xfree(write_info.bw_conv_buf);
   if (write_info.bw_iconv_fd != (iconv_t)-1) {
-    iconv_close(write_info.bw_iconv_fd);
+    rustvim_iconv_close(write_info.bw_iconv_fd);
     write_info.bw_iconv_fd = (iconv_t)-1;
   }
   os_free_acl(acl);

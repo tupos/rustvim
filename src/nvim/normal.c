@@ -840,6 +840,7 @@ static void normal_get_additional_char(NormalState *s)
       GraphemeState state = GRAPHEME_STATE_INIT;
       int prev_code = s->ca.nchar;
 
+      // TODO(tupos): Pass the range-checked s->c to MB_BYTE2LEN() and avoid a second peek.
       while ((s->c = vpeekc()) > 0
              && (s->c >= 0x100 || MB_BYTE2LEN(vpeekc()) > 1)) {
         s->c = plain_vgetc();

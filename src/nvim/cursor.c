@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <string.h>
 
+#include "nvim/api/private/defs.h"
 #include "nvim/ascii_defs.h"
 #include "nvim/assert_defs.h"
 #include "nvim/buffer_defs.h"
@@ -11,6 +12,7 @@
 #include "nvim/drawscreen.h"
 #include "nvim/fold.h"
 #include "nvim/globals.h"
+#include "nvim/input.h"
 #include "nvim/macros_defs.h"
 #include "nvim/mark.h"
 #include "nvim/mbyte.h"
@@ -322,6 +324,59 @@ void check_cursor_lnum(win_T *win)
   if (win->w_cursor.lnum <= 0) {
     win->w_cursor.lnum = 1;
   }
+}
+
+/// Searches for an illegal byte through the supplied line reader.
+/// Returns a position with lnum zero when no match is found.
+pos_T rustvim_find_illegal(pos_T start, linenr_T last, const char *encoding,
+                           const char *fileencoding, String (*read_line)(linenr_T))
+REAL_FATTR_NONNULL_ARG(3, 4, 5) REAL_FATTR_WARN_UNUSED_RESULT;
+/// Adjusts a cursor's byte column and virtual offset for the supplied line.
+pos_T rustvim_adjust_cursor_columns(const char *line, colnr_T len, pos_T cursor)
+REAL_FATTR_NONNULL_ARG(1) REAL_FATTR_WARN_UNUSED_RESULT;
+
+/// Borrows a line and its byte count for the duration of one search step.
+static String illegal_search_line(linenr_T lnum)
+{
+  const colnr_T len = ml_get_len(lnum);
+  assert(len >= 0);
+  return (String){ .data = ml_get(lnum), .size = (size_t)len };
+}
+
+// Find the next illegal byte sequence.
+void utf_find_illegal(void)
+{
+  const pos_T found = rustvim_find_illegal(curwin->w_cursor, curbuf->b_ml.ml_line_count,
+                                           p_enc, curbuf->b_p_fenc, illegal_search_line);
+  if (found.lnum == 0) {
+    beep_flush();
+    return;
+  }
+  curwin->w_cursor = found;
+  curwin->w_set_curswant = true;
+}
+
+// If the cursor moves on an trail byte, set the cursor on the lead byte.
+// Thus it moves left if necessary.
+void mb_adjust_cursor(void)
+{
+  mark_mb_adjustpos(curbuf, &curwin->w_cursor);
+}
+
+/// Checks and adjusts cursor column. Not mode-dependent.
+/// @see check_cursor_col
+///
+/// @param  win_  Places cursor on a valid column for this window.
+void mb_check_adjust_col(void *win_)
+{
+  win_T *win = (win_T *)win_;
+  if (win->w_cursor.col == 0) {
+    return;
+  }
+
+  const colnr_T len = ml_get_buf_len(win->w_buffer, win->w_cursor.lnum);
+  const char *line = ml_get_buf(win->w_buffer, win->w_cursor.lnum);
+  win->w_cursor = rustvim_adjust_cursor_columns(line, len, win->w_cursor);
 }
 
 /// Make sure win->w_cursor.col is valid. Special handling of insert-mode.

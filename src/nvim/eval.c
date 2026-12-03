@@ -1640,12 +1640,13 @@ void set_context_for_expression(expand_T *xp, char *arg, cmdidx_T cmdidx)
     xp->xp_context = EXPAND_USER_VARS;
     if (strpbrk(arg, "\"'+-*/%.=!?~|&$([<>,#") == NULL) {
       // ":let var1 var2 ...": find last space.
-      for (char *p = arg + strlen(arg); p >= arg;) {
-        xp->xp_pattern = p;
-        MB_PTR_BACK(arg, p);
+      xp->xp_pattern = arg + strlen(arg);
+      while (xp->xp_pattern > arg) {
+        char *p = mb_prevptr(arg, xp->xp_pattern);
         if (ascii_iswhite(*p)) {
           break;
         }
+        xp->xp_pattern = p;
       }
       return;
     }

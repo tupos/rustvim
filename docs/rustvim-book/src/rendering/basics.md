@@ -18,6 +18,8 @@ wrapping. A screen column measures a position within one screen row.
 Some cells, such as fold markers, use special metadata instead of a
 buffer-text position.
 
+See the [glossary's comparison of text and display units](../glossary.md#text-and-display-units).
+
 For example, with `tabstop=4`:
 
 ```text

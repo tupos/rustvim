@@ -2969,6 +2969,16 @@ static varnumber_T line_count_info(char *line, varnumber_T *wc, varnumber_T *cc,
   return i;
 }
 
+/// Returns the BOM size for a buffer encoding name.
+int rustvim_bom_size(const char *encoding) REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+
+/// Returns the byte count of the current buffer's BOM.
+int bomb_size(void)
+  FUNC_ATTR_PURE
+{
+  return curbuf->b_p_bomb && !curbuf->b_p_bin ? rustvim_bom_size(curbuf->b_p_fenc) : 0;
+}
+
 /// Give some info about the position of the cursor (for "g CTRL-G").
 /// In Visual mode, give some info about the selected region.  (In this case,
 /// the *_count_cursor variables store running totals for the selection.)

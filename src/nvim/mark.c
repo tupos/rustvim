@@ -1796,30 +1796,17 @@ void free_all_marks(void)
 }
 #endif
 
-/// Adjust position to point to the first byte of a multi-byte character
+/// Adjusts a mark or cursor position to the beginning of its multibyte cluster.
 ///
-/// If it points to a tail byte it is move backwards to the head byte.
-///
-/// @param[in]  buf  Buffer to adjust position in.
-/// @param[out]  lp  Position to adjust.
+/// @param[in]  buf  Buffer to adjust the position in.
+/// @param[in,out]  lp  Position to adjust.
 void mark_mb_adjustpos(buf_T *buf, pos_T *lp)
   FUNC_ATTR_NONNULL_ALL
 {
   if (lp->col > 0 || lp->coladd > 1) {
-    const char *const p = ml_get_buf(buf, lp->lnum);
-    if (*p == NUL || ml_get_buf_len(buf, lp->lnum) < lp->col) {
-      lp->col = 0;
-    } else {
-      lp->col -= utf_head_off(p, p + lp->col);
-    }
-    // Reset "coladd" when the cursor would be on the right half of a
-    // double-wide character.
-    if (lp->coladd == 1
-        && p[lp->col] != TAB
-        && vim_isprintc(utf_ptr2char(p + lp->col))
-        && ptr2cells(p + lp->col) > 1) {
-      lp->coladd = 0;
-    }
+    const colnr_T len = ml_get_buf_len(buf, lp->lnum);
+    const char *const line = ml_get_buf(buf, lp->lnum);
+    *lp = rustvim_adjust_mark_position(line, len, *lp);
   }
 }
 

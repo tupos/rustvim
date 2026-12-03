@@ -13,6 +13,7 @@ mod ffi;
 pub mod generated;
 pub mod globals;
 pub mod grid;
+pub mod mark;
 pub mod mbyte;
 pub mod option;
 pub mod pos;

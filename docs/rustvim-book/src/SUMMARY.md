@@ -15,6 +15,7 @@
 - [lib.rs](rust/lib.md)
 - [context.rs](rust/context.md)
 - [eval/mod.rs](rust/eval.md)
+- [mbyte.rs](rust/mbyte.md)
 - [grid.rs](rust/grid.md)
   - [grid/cell.rs](rust/cell.md)
   - [grid/coordinates.rs](rust/coordinates.md)
@@ -24,5 +25,8 @@
   - [grid/message_surface.rs](rust/message-surface.md)
   - [grid/popup_surface.rs](rust/popup-surface.md)
   - [grid/row.rs](rust/row.md)
+- [rustvim_unicode](rust/unicode.md)
 - [rustvim_tracing](rust/tracing.md)
 - [rust_os](rust/os.md)
+
+[Glossary](glossary.md)

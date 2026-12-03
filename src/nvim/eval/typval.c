@@ -3306,6 +3306,21 @@ void f_list2blob(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
 // Init/alloc/clear:
 // Alloc:
 
+/// Writes a number to a builtin return slot prepared as VAR_NUMBER.
+void tv_set_number_ret(typval_T *rettv, varnumber_T number)
+  FUNC_ATTR_NONNULL_ALL
+{
+  rettv->vval.v_number = number;
+}
+
+/// Transfers a native string to a builtin return slot. NULL represents an empty string.
+void tv_set_owned_string_ret(typval_T *rettv, char *string)
+  FUNC_ATTR_NONNULL_ARG(1)
+{
+  rettv->v_type = VAR_STRING;
+  rettv->vval.v_string = string;
+}
+
 /// Allocate an empty list for a return value
 ///
 /// Also sets reference count.
@@ -4460,6 +4475,13 @@ int tv_check_for_string_arg(const typval_T *const args, const int idx)
   return OK;
 }
 
+/// Borrows the string argument. Returns NULL for a null string or a type error.
+const char *tv_get_string_arg(const typval_T *args, int idx)
+  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_WARN_UNUSED_RESULT
+{
+  return tv_check_for_string_arg(args, idx) == FAIL ? NULL : args[idx].vval.v_string;
+}
+
 /// Give an error and return FAIL unless "args[idx]" is a non-empty string.
 int tv_check_for_nonempty_string_arg(const typval_T *const args, const int idx)
   FUNC_ATTR_NONNULL_ALL FUNC_ATTR_WARN_UNUSED_RESULT FUNC_ATTR_PURE
@@ -4784,6 +4806,16 @@ const char *tv_get_string_buf(const typval_T *const tv, char *const buf)
   const char *const res = tv_get_string_buf_chk(tv, buf);
 
   return res != NULL ? res : "";
+}
+
+/// Coerces one argument using the native string conversion and caller's scratch buffer.
+const char *tv_get_string_buf_arg(const typval_T *args, int idx, char *buf, size_t capacity)
+  FUNC_ATTR_NONNULL_ALL FUNC_ATTR_NONNULL_RET FUNC_ATTR_WARN_UNUSED_RESULT
+{
+  if (capacity < NUMBUFLEN) {
+    abort();
+  }
+  return tv_get_string_buf(&args[idx], buf);
 }
 
 /// Return true when "tv" is not falsy: non-zero, non-empty string, non-empty

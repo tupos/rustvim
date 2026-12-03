@@ -927,17 +927,10 @@ int del_bytes(colnr_T count, bool fixpos_arg, bool use_delcombine)
   // If 'delcombine' is set and deleting (less than) one character, only
   // delete the last combining character.
   if (p_deco && use_delcombine && utfc_ptr2len(oldp + col) >= count) {
-    char *p0 = oldp + col;
-    int n = col + utf_ptr2len(p0);
-    GraphemeState state = GRAPHEME_STATE_INIT;
-    if (utf_composinglike(p0, oldp + n, &state)) {
-      // Find the last composing char, there can be several.
-      // Continue from the second character: the first pair already advanced state.
-      do {
-        col = n;
-        count = utf_ptr2len(oldp + n);
-        n += count;
-      } while (utf_composinglike(oldp + col, oldp + n, &state));
+    const char *last = utf_last_composing_char(oldp + col, (size_t)(oldlen - col));
+    if (last != NULL) {
+      col = (colnr_T)(last - oldp);
+      count = utf_ptr2len(last);
       fixpos = false;
     }
   }
@@ -1492,18 +1485,18 @@ bool open_line(int dir, int flags, int second_line_indent, bool *did_do_comment)
           {
             int repl_size = mb_string2cells_len(lead_repl, (size_t)lead_repl_len);
 
-            int len_left = lead_len;
-            StrCharInfo ci = utf_ptr2StrCharInfo_len(p, len_left);
+            int len_left = lead_len - (int)(p - leader);
+            const char *scan = p;
             int rep_width = 0;
-            while (len_left > 0 && *ci.ptr != NUL) {
-              ClusterInfo cli = utf_ClusterInfo_len(ci, &len_left);
+            while (len_left > 0 && *scan != NUL) {
+              ClusterInfo cli = rustvim_cluster_info_len(scan, &len_left);
               rep_width += cli.cells;
               if (rep_width > repl_size) {
                 break;
               }
-              ci = cli.next;
+              scan = cli.next.ptr;
             }
-            int i = (int)(ci.ptr - p);
+            int i = (int)(scan - p);
 
             if (i != lead_repl_len) {
               memmove(p + lead_repl_len, p + i,

@@ -152,7 +152,10 @@ impl VirtualTextRenderer<'_> {
             };
 
             if self.skip_cells > 0 {
-                let width = if cluster.value == i32::from(b'\t') {
+                let width = if cluster
+                    .first
+                    .is_ok_and(|first| first.value == u32::from(b'\t'))
+                {
                     self.tab_stops.padding_at(self.virtual_column)
                 } else {
                     cluster.cells

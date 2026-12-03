@@ -34,12 +34,39 @@
 
 #include "os/lang.c.generated.h"
 
+#ifdef HAVE_LANGINFO_H
+# include <langinfo.h>
+#endif
+
 static char *get_locale_val(int what)
 {
   // Obtain the locale value from the libraries.
   char *loc = setlocale(what, NULL);
 
   return loc;
+}
+
+/// Borrows the raw codeset or locale name used to determine the current encoding.
+/// Use the result before any further locale or environment lookup.
+const char *os_get_locale_encoding(void)
+{
+#ifdef HAVE_NL_LANGINFO_CODESET
+  const char *codeset = nl_langinfo(CODESET);
+  if (codeset != NULL && *codeset != NUL) {
+    return codeset;
+  }
+#endif
+
+  const char *locale = get_locale_val(LC_CTYPE);
+  if (locale != NULL && *locale != NUL) {
+    return locale;
+  }
+
+  // The legacy fallback reads LANG when both LC_ALL and LC_CTYPE are set.
+  if (os_getenv_noalloc("LC_ALL") != NULL && os_getenv_noalloc("LC_CTYPE") != NULL) {
+    return os_getenv_noalloc("LANG");
+  }
+  return NULL;
 }
 
 /// @return  true when "lang" starts with a valid language name.

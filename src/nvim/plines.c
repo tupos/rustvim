@@ -36,6 +36,10 @@
 
 #include "plines.c.generated.h"
 
+enum {
+  kInvalidByteCells = 4,
+};
+
 /// Functions calculating horizontal size of text, when displayed in a window.
 
 /// Return the number of cells the first char in "p" will take on the screen,

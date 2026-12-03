@@ -997,6 +997,35 @@ describe(':terminal buffer', function()
     eq('🏴‍☠️ yarrr', api.nvim_get_current_line())
   end)
 
+  for _, case in ipairs({
+    { name = 'combining marks', chunks = { 'a', '́', '̈' }, cells = 1 },
+    { name = 'emoji ZWJ', chunks = { '🧑', '́', '‍', '🌾' }, cells = 2 },
+    { name = 'regional indicators', chunks = { '🇦', '🇽', '🇦', '🇽' }, cells = 4 },
+    { name = 'Indic conjuncts', chunks = { 'क', '्', '़', 'ष' }, cells = 1 },
+  }) do
+    it('preserves grapheme state across terminal writes: ' .. case.name, function()
+      local buf = api.nvim_create_buf(false, true)
+      api.nvim_set_current_buf(buf)
+      local chan = exec_lua(function()
+        local buf = vim.api.nvim_get_current_buf()
+        return vim.api.nvim_open_term(buf, {
+          on_input = function(_, _, _, data)
+            vim.api.nvim_buf_set_var(buf, 'grapheme_reply', data)
+          end,
+        })
+      end)
+      for _, chunk in ipairs(case.chunks) do
+        api.nvim_chan_send(chan, chunk)
+      end
+      api.nvim_chan_send(chan, '|\027[6n')
+      retry(nil, nil, function()
+        eq(table.concat(case.chunks) .. '|', api.nvim_buf_get_lines(buf, 0, 1, true)[1])
+        -- Cursor reports detect wrong grouping even when the buffer bytes match.
+        eq(('\027[1;%dR'):format(case.cells + 2), api.nvim_buf_get_var(buf, 'grapheme_reply'))
+      end)
+    end)
+  end
+
   it('[Process exited] message does not hide last line #42334', function()
     local screen = Screen.new(50, 7)
     local chan = api.nvim_open_term(0, {})

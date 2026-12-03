@@ -2990,6 +2990,23 @@ func Test_normal_8g8()
   norm! 1G08g8
   call assert_equal([0, 1, 1, 0, 1], getcurpos())
 
+  " Continue onto later lines.
+  call setline(1, ['valid', "a\xff"])
+  norm! 1G08g8
+  call assert_equal([2, 2], getpos('.')[1:2])
+
+  " Latin-1 conversion yields c3 a9 e9. The first two converted bytes form
+  " a valid UTF-8 sequence, so the match maps past two original codepoints.
+  call setline(1, "x\u00c3\u00a9\u00e9")
+  setlocal fileencoding=latin1
+  norm! 1G0l8g8
+  call assert_equal([1, 6], getpos('.')[1:2])
+
+  " Use the same conversion when a match is on a later line.
+  call setline(1, ['valid', "x\u00c3\u00a9\u00e9"])
+  norm! 1G08g8
+  call assert_equal([2, 6], getpos('.')[1:2])
+
   bw!
 endfunc
 
