@@ -169,7 +169,34 @@ fn hex_digest(input: &[u8], salt: &[u8]) -> [u8; HEX_DIGEST_LEN] {
     hex
 }
 
-/// Writes the 64 hexadecimal digest bytes for C's sha256_bytes().
+/// C compatibility entry point for the NUL-terminated hex digest of input and salt.
+///
+/// The result points to reusable storage and is overwritten by the next call.
+///
+/// # Safety
+/// Nonempty input and non-null, nonempty salt must be readable for their
+/// respective lengths within one allocation. Each length must fit in isize.
+/// Serialize each call with other calls and with reads of the returned buffer.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn sha256_bytes(
+    input: *const u8,
+    len: usize,
+    salt: *const u8,
+    salt_len: usize,
+) -> *const c_char {
+    static mut BUFFER: [c_char; HEX_DIGEST_LEN + 1] = [0; HEX_DIGEST_LEN + 1];
+
+    let output = (&raw mut BUFFER).cast::<c_char>();
+    // SAFETY: The caller guarantees readable input and exclusive use of BUFFER.
+    // The buffer has room for the hex digest and the terminating NUL.
+    unsafe {
+        rustvim_sha256_hex(input, len, salt, salt_len, output);
+        output.add(HEX_DIGEST_LEN).write(0);
+    }
+    output
+}
+
+/// Writes the 64 hexadecimal digest bytes into caller-supplied storage.
 ///
 /// # Safety
 /// Nonempty input and non-null, nonempty salt must each be readable for their

@@ -6568,16 +6568,22 @@ static void f_sha256(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
   rettv->v_type = VAR_STRING;
   rettv->vval.v_string = NULL;
 
+  const uint8_t *input;
+  size_t len;
   if (argvars[0].v_type == VAR_BLOB) {
-    blob_T *blob = argvars[0].vval.v_blob;
-    const uint8_t *p = blob != NULL ? (uint8_t *)blob->bv_ga.ga_data : (uint8_t *)"";
-    int len = blob != NULL ? blob->bv_ga.ga_len : 0;
-    rettv->vval.v_string = xstrdup(sha256_bytes(p, (size_t)len, NULL, 0));
+    const blob_T *blob = argvars[0].vval.v_blob;
+    input = blob != NULL ? blob->bv_ga.ga_data : NULL;
+    len = blob != NULL ? (size_t)blob->bv_ga.ga_len : 0;
   } else {
-    const char *p = tv_get_string(&argvars[0]);
-    const char *hash = sha256_bytes((const uint8_t *)p, strlen(p), NULL, 0);
-    rettv->vval.v_string = xstrdup(hash);
+    const char *text = tv_get_string(&argvars[0]);
+    input = (const uint8_t *)text;
+    len = strlen(text);
   }
+
+  char *hash = xmalloc(SHA256_HEX_SIZE + 1);
+  rustvim_sha256_hex(input, len, NULL, 0, hash);
+  hash[SHA256_HEX_SIZE] = NUL;
+  rettv->vval.v_string = hash;
 }
 
 /// "shellescape({string})" function
