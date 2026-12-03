@@ -17,5 +17,6 @@ pub mod mark;
 pub mod mbyte;
 pub mod option;
 pub mod pos;
+mod sha256;
 pub mod ui;
 mod ui_compositor;
