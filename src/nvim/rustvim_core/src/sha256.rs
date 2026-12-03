@@ -162,7 +162,7 @@ fn hex_digest(input: &[u8], salt: &[u8]) -> [u8; HEX_DIGEST_LEN] {
     hasher.update(salt);
 
     let mut hex = [0; HEX_DIGEST_LEN];
-    for (pair, byte) in hex.chunks_exact_mut(2).zip(hasher.finalize()) {
+    for (pair, byte) in hex.as_chunks_mut::<2>().0.iter_mut().zip(hasher.finalize()) {
         pair[0] = HEX[usize::from(byte >> 4)];
         pair[1] = HEX[usize::from(byte & 0x0f)];
     }

@@ -24,4 +24,4 @@ EXTERN_EXPORT(const char *, sha256_bytes)(const uint8_t *restrict input, size_t 
 
 /// Writes the hex digest into the caller's buffer.
 void rustvim_sha256_hex(const uint8_t *input, size_t len, const uint8_t *salt, size_t salt_len,
-                       char output[SHA256_HEX_SIZE]);
+                        char output[SHA256_HEX_SIZE]);
