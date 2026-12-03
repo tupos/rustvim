@@ -15,6 +15,7 @@
 - [lib.rs](rust/lib.md)
 - [context.rs](rust/context.md)
 - [eval/mod.rs](rust/eval.md)
+- [sha256.rs](rust/sha256.md)
 - [mbyte.rs](rust/mbyte.md)
 - [grid.rs](rust/grid.md)
   - [grid/cell.rs](rust/cell.md)
