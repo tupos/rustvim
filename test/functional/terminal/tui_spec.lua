@@ -3174,6 +3174,7 @@ describe('TUI', function()
 
   for _, cluster in ipairs({ 'क्ष', 'क्‍ष' }) do
     it('preserves statuslines when the host widens Indic clusters: ' .. cluster, function()
+      t.skip(is_os('win'), 'ConPTY can drop cluster components before the host can measure them')
       -- Model the width disagreement with tmux without requiring a tmux server.
       fn.setcellwidths({ { 0x915, 0x915, 2 } })
       eq(2, fn.strdisplaywidth(cluster))

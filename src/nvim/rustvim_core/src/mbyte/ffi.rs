@@ -1371,6 +1371,19 @@ pub unsafe extern "C" fn utf_ambiguous_width(input: *const libc::c_char) -> bool
     super::width::has_ambiguous_width_iter(bytes)
 }
 
+/// Checks a screen glyph for a trailing codepoint with nonzero intrinsic width.
+///
+/// # Safety
+///
+/// text must be non-null and readable for len immutable bytes in one allocation.
+/// The byte count must fit in isize.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rustvim_has_spacing_tail(text: *const libc::c_char, len: usize) -> bool {
+    // SAFETY: The caller supplies the initialized byte range of the glyph.
+    let glyph = unsafe { std::slice::from_raw_parts(text.cast::<u8>(), len) };
+    super::width::has_spacing_tail(glyph)
+}
+
 /// Captures C-owned settings as ordinary Rust values for one cluster scan.
 pub(crate) fn display_options(glyph_capacity: usize) -> DisplayOptions {
     // SAFETY: Rendering reads native option storage synchronously on Neovim's

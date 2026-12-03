@@ -139,6 +139,34 @@ pub(super) fn has_ambiguous_width_iter(input: impl Iterator<Item = u8>) -> bool 
         .all(|&expected| following.next() == Some(expected))
 }
 
+/// Checks whether a codepoint after the glyph's base takes up a cell on its own.
+pub(super) fn has_spacing_tail(glyph: &[u8]) -> bool {
+    if glyph.first().is_none_or(|&byte| byte == 0) {
+        return false;
+    }
+    let base_len = decode(glyph).map_or(1, |base| base.len);
+    let mut tail = &glyph[base_len..];
+    while let Some((&first, rest)) = tail.split_first() {
+        if first == 0 {
+            break;
+        }
+        let Ok(codepoint) = decode(tail) else {
+            tail = rest;
+            continue;
+        };
+        // Legacy values above Unicode retain the native one-cell fallback.
+        let spacing = char::from_u32(codepoint.value)
+            .map_or(codepoint.value > u32::from(char::MAX), |character| {
+                WidthProperties::from(character).width != CellWidth::Zero
+            });
+        if spacing {
+            return true;
+        }
+        tail = &tail[codepoint.len..];
+    }
+    false
+}
+
 /// Invalid range endpoints or overlapping user width overrides.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum WidthOverridesError {
@@ -322,6 +350,7 @@ mod tests {
     use super::WidthRangeInputError;
     use super::character_cells_with_printability;
     use super::has_ambiguous_width_iter;
+    use super::has_spacing_tail;
 
     /// Applies the editor width policy with scalar printability.
     fn character_cells(
@@ -337,6 +366,25 @@ mod tests {
     /// Checks ambiguity from a counted input in tests.
     fn has_ambiguous_width(input: &[u8]) -> bool {
         has_ambiguous_width_iter(input.iter().copied())
+    }
+
+    /// Only spacing codepoints after the base can trigger cursor repositioning.
+    #[test]
+    fn spacing_tail_uses_intrinsic_width() {
+        for (glyph, expected) in [
+            (b"".as_slice(), false),
+            ("µ".as_bytes(), false),
+            ("µ\u{333}".as_bytes(), false),
+            ("क्ष".as_bytes(), true),
+            ("क्‍ष".as_bytes(), true),
+            (b"a\0b", false),
+            (b"a\xff", false),
+            (b"a\xffb", true),
+            (b"a\xed\xa0\x80", false),
+            (b"a\xf4\x90\x80\x80", true),
+        ] {
+            assert_eq!(has_spacing_tail(glyph), expected, "{glyph:x?}");
+        }
     }
 
     /// Each native source of width uncertainty is independent of display options.

@@ -157,6 +157,10 @@ typedef enum {
 static bool cursor_style_enabled = false;
 #include "tui/tui.c.generated.h"
 
+/// Checks whether a trailing codepoint in a screen glyph has nonzero intrinsic width.
+bool rustvim_has_spacing_tail(const char *text, size_t len)
+  REAL_FATTR_PURE REAL_FATTR_NONNULL_ALL;
+
 #define TERMINFO_SEQ_LIMIT 128
 
 #define terminfo_print_num1(tui, what, num) terminfo_print_num(tui, what, num, 0, 0)
@@ -1280,9 +1284,8 @@ static void print_cell_at_pos(TUIData *tui, int row, int col, UCell *cell, bool 
 
   print_cell(tui, buf, cell->attr);
 
-  if (is_ambiwidth || (size_t)utf_ptr2len(buf) < len) {
-    // Terminals may advance differently for compound clusters or ambiguous-width
-    // characters. Force an explicit cursor position before the next output.
+  // The host may give trailing spacing codepoints their own cells.
+  if (is_ambiwidth || (len > 1 && rustvim_has_spacing_tail(buf, len))) {
     grid->row = -1;
   }
 }
