@@ -7,9 +7,6 @@
 /// (original link www.cs.albany.edu/~mosh no longer available)
 /// Mohsin Ahmed states this work is distributed under the VIM License or GPL,
 /// at your choice.
-///
-/// Vim specific notes:
-/// sha256_self_test() is implicitly called once.
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -259,23 +256,9 @@ void sha256_finish(context_sha256_T *ctx, uint8_t digest[SHA256_SUM_SIZE])
 const char *sha256_bytes(const uint8_t *restrict buf,  size_t buf_len, const uint8_t *restrict salt,
                          size_t salt_len)
 {
-  static char hexit[SHA256_BUFFER_SIZE + 1];  // buf size + NULL
+  static char hexit[SHA256_SUM_SIZE * 2 + 1];
 
-  sha256_self_test();
-
-  context_sha256_T ctx;
-  sha256_start(&ctx);
-  sha256_update(&ctx, buf, buf_len);
-
-  if (salt != NULL) {
-    sha256_update(&ctx, salt, salt_len);
-  }
-  uint8_t sha256sum[SHA256_SUM_SIZE];
-  sha256_finish(&ctx, sha256sum);
-
-  for (size_t j = 0; j < SHA256_SUM_SIZE; j++) {
-    snprintf(hexit + j * SHA_STEP, SHA_STEP + 1, "%02x", sha256sum[j]);
-  }
+  rustvim_sha256_hex(buf, buf_len, salt, salt_len, hexit);
   hexit[sizeof(hexit) - 1] = NUL;
   return hexit;
 }

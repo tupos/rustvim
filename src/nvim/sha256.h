@@ -13,4 +13,7 @@ typedef struct {
   uint8_t buffer[SHA256_BUFFER_SIZE];
 } context_sha256_T;
 
+void rustvim_sha256_hex(const uint8_t *input, size_t len, const uint8_t *salt, size_t salt_len,
+                       char output[SHA256_SUM_SIZE * 2]);
+
 #include "sha256.h.generated.h"

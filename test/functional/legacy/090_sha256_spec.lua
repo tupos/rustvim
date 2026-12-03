@@ -64,4 +64,11 @@ describe('sha256()', function()
       test for contains meta char: ok
       test for contains non-ascii char: ok]])
   end)
+
+  it('hashes blobs containing NUL and non-UTF-8 bytes', function()
+    t.eq(
+      '5240672d7b51756b829ad0ef8d9468b7a078afa2f410484fd3892dab47becb72',
+      n.eval('sha256(0z0080ff)')
+    )
+  end)
 end)
