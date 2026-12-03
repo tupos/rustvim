@@ -93,6 +93,30 @@ describe('autoread file watcher', function()
     eq(false, is_watching(bufnr))
   end)
 
+  it('reloads a write that finishes during a hidden buffer reload', function()
+    local path = open_watched('original\n')
+    local bufnr = api.nvim_get_current_buf()
+    command('set hidden')
+    command('enew')
+
+    n.exec_lua(function(buf)
+      vim.api.nvim_create_autocmd('BufReadPost', {
+        buffer = buf,
+        once = true,
+        callback = function()
+          assert(vim.fn.writefile({ 'completed write' }, vim.api.nvim_buf_get_name(buf)) == 0)
+        end,
+      })
+      -- Register the test write before autoread handles BufReadPost.
+      require('nvim.autoread').enable()
+    end, bufnr)
+
+    write_file(path, '')
+    retry(nil, 3000, function()
+      eq({ 'completed write' }, api.nvim_buf_get_lines(bufnr, 0, -1, true))
+    end)
+  end)
+
   it('does not reload when buffer has unsaved changes (conflict)', function()
     local path = open_watched('original\n')
 

@@ -8,7 +8,7 @@ local nvim_on = require('vim._core.util').nvim_on
 local M = {}
 
 local debounce_ms = 100
---- @type table<integer, { path: string, cancel: fun() }> bufnr -> watched file
+--- @type table<integer, { path: string, dev: integer, ino: integer, cancel: fun() }>
 local watchers = {}
 --- @type table<integer, uv.uv_timer_t> bufnr -> debounce timer
 local timers = {}
@@ -74,26 +74,24 @@ local function buf_autoread(bufnr)
   return vim.go.autoread
 end
 
---- Returns true if the buffer should be watched.
+--- Returns the path and file information for a loaded, autoread-enabled file buffer.
 --- @param bufnr integer
---- @return boolean
-local function should_watch(bufnr)
-  if not vim.api.nvim_buf_is_loaded(bufnr) then
-    return false
+--- @return string? path
+--- @return uv.fs_stat.result? stat
+local function watch_target(bufnr)
+  if
+    not vim.api.nvim_buf_is_loaded(bufnr)
+    or vim.bo[bufnr].buftype ~= ''
+    or not buf_autoread(bufnr)
+  then
+    return
   end
-  -- Skip special buffers (terminal, help, quickfix, etc.)
-  if vim.bo[bufnr].buftype ~= '' then
-    return false
-  end
-  -- Must have a file name that exists on disk
+
   local name = vim.api.nvim_buf_get_name(bufnr)
-  if name == '' or not uv.fs_stat(name) then
-    return false
+  if name ~= '' then
+    local stat = uv.fs_stat(name)
+    return name, stat
   end
-  if not buf_autoread(bufnr) then
-    return false
-  end
-  return true
 end
 
 --- Stops and cleans up the watcher for a buffer.
@@ -116,14 +114,27 @@ end
 --- Ensures the buffer has an active file watcher if appropriate, or stops
 --- an existing one if the buffer should no longer be watched.
 --- @param bufnr integer
-local function ensure_watcher(bufnr)
-  stop_watcher(bufnr)
-
-  if not should_watch(bufnr) then
+--- @param reuse_existing? boolean Keep the watcher when reloading the same file.
+local function ensure_watcher(bufnr, reuse_existing)
+  local name, stat = watch_target(bufnr)
+  if not name or not stat then
+    stop_watcher(bufnr)
     return
   end
 
-  local name = vim.api.nvim_buf_get_name(bufnr)
+  local watcher = watchers[bufnr]
+  -- Keep notifications queued on the current watcher during a reload.
+  if
+    reuse_existing
+    and watcher
+    and watcher.path == name
+    and watcher.dev == stat.dev
+    and watcher.ino == stat.ino
+  then
+    return
+  end
+
+  stop_watcher(bufnr)
   local timer = assert(uv.new_timer())
   timers[bufnr] = timer
 
@@ -160,7 +171,7 @@ local function ensure_watcher(bufnr)
     end)
   end)
 
-  watchers[bufnr] = { path = name, cancel = cancel }
+  watchers[bufnr] = { path = name, dev = stat.dev, ino = stat.ino, cancel = cancel }
 end
 
 function M.enable()
@@ -168,7 +179,7 @@ function M.enable()
 
   -- (Re)start watcher when a file is loaded, written, or renamed.
   nvim_on({ 'BufReadPost', 'BufWritePost', 'BufFilePost' }, group, function(args)
-    ensure_watcher(args.buf)
+    ensure_watcher(args.buf, args.event == 'BufReadPost')
   end)
 
   -- Stop watcher when buffer is unloaded or wiped out.
