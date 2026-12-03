@@ -317,6 +317,35 @@ end)
 describe('undo file', function()
   before_each(clear)
 
+  it('stores the SHA-256 digest of NUL-terminated buffer lines', function()
+    local path = t.tmpname()
+    local manual_undo = t.tmpname(false)
+    local edit = 'edit ' .. fn.fnameescape(path)
+    t.write_file(path, 'original\n')
+    command('set undofile undodir=.')
+    command(edit)
+
+    n.api.nvim_buf_set_lines(0, 0, -1, true, { ('a'):rep(59), ('b'):rep(59) })
+    command('write')
+    command('wundo ' .. fn.fnameescape(manual_undo))
+
+    for _, undo_path in ipairs({ fn.undofile(path), manual_undo }) do
+      local file = assert(io.open(undo_path, 'rb'))
+      -- The 32-byte digest follows the nine magic bytes and two version bytes.
+      local header = assert(file:read(43))
+      file:close()
+      local digest = header:sub(12):gsub('.', function(byte)
+        return ('%02x'):format(byte:byte())
+      end)
+      eq('66b0a3a7075d3d091d7b9fd40d5e30144e3fc83c6b7024f21e875fd60b8420d0', digest)
+    end
+
+    command('bwipe')
+    command(edit)
+    command('undo')
+    expect('original')
+  end)
+
   --- Offset of the first undo entry in `blob`: magic bytes 0xf5 0x18, followed by 4-byte ue_top,
   --- ue_bot, ue_lcount, ue_size.
   local function find_entry(blob)
