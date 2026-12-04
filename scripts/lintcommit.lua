@@ -232,7 +232,10 @@ end
 function M._test()
   local merge_subject = 'Merge pull request #1 from contributor/topic'
   assert(validate_commit(merge_subject, true) == nil, 'merge subject should pass on a merge commit')
-  assert(validate_commit('Merge ' .. string.rep('x', 75), true) ~= nil, '80-character limit applies')
+  assert(
+    validate_commit('Merge ' .. string.rep('x', 75), true) ~= nil,
+    '80-character limit applies'
+  )
 
   -- message:expected_result
   local test_cases = {
