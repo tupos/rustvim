@@ -44,7 +44,7 @@ end
 
 -- Returns nil if the given commit message is valid, or returns a string
 -- message explaining why it is invalid.
-local function validate_commit(commit_message)
+local function validate_commit(commit_message, is_merge)
   local commit_split = vim.split(commit_message, ':', { plain = true })
   -- Return nil if the type is vim-patch since most of the normal rules don't
   -- apply.
@@ -60,6 +60,11 @@ local function validate_commit(commit_message)
   -- Check that message isn't too long.
   if commit_message:len() > 80 then
     return [[Commit message is too long, a maximum of 80 characters is allowed.]]
+  end
+
+  -- Git and GitHub generate these subjects for merge commits.
+  if is_merge and commit_message:match('^Merge %S') then
+    return nil
   end
 
   -- RustVim subjects use "[rust] " instead of a conventional-commit type.
@@ -182,11 +187,14 @@ function M.main(opt)
 
   local failed = 0
   for _, commit_id in ipairs(commits) do
-    local msg = run({ 'git', 'show', '-s', '--format=%s', commit_id })
-    if vim.v.shell_error ~= 0 then
-      p('Invalid commit-id: ' .. commit_id .. '"')
+    local commit = run({ 'git', 'show', '-s', '--format=%P%x00%s', commit_id })
+    if not commit then
+      failed = failed + 1
+      p('Invalid commit-id: ' .. commit_id)
     else
-      local invalid_msg = validate_commit(msg)
+      local parents, msg = commit:match('^(.-)%z(.*)$')
+      local is_merge = parents:find(' ', 1, true) ~= nil
+      local invalid_msg = validate_commit(msg, is_merge)
       if invalid_msg then
         failed = failed + 1
 
@@ -222,8 +230,13 @@ See also:
 end
 
 function M._test()
+  local merge_subject = 'Merge pull request #1 from contributor/topic'
+  assert(validate_commit(merge_subject, true) == nil, 'merge subject should pass on a merge commit')
+  assert(validate_commit('Merge ' .. string.rep('x', 75), true) ~= nil, '80-character limit applies')
+
   -- message:expected_result
   local test_cases = {
+    [merge_subject] = false,
     ['[rust] Enable issue labeling'] = true,
     ['[rust] Fix foo: preserve bar'] = true,
     ['[rust] ' .. string.rep('x', 73)] = true,
