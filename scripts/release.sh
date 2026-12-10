@@ -45,6 +45,7 @@ __RELEASE_MSG="NVIM v${__VERSION}
 
 "
 __BUMP_MSG="build: version bump"
+__RELEASE_BRANCH="release-${__VERSION_MAJOR}.${__VERSION_MINOR}"
 
 echo "Most recent tag: ${__LAST_TAG}"
 echo "Release version: ${__VERSION}"
@@ -89,13 +90,26 @@ _do_bump_commit() {
   git commit -m "$__BUMP_MSG"
 }
 
+_print_next_steps() {
+  echo "
+Next steps:
+    - Run tests/CI (version_spec.lua)!
+    - The release workflow runs when you push the tag.
+        git push origin tag v${__VERSION}"
+  if [ "$__VERSION_PATCH" = 0 ]; then
+    cat <<EOF
+    - Create the ${__RELEASE_BRANCH} branch, with version ${__VERSION_MAJOR}.${__VERSION_MINOR}.1-dev:
+        git checkout -b ${__RELEASE_BRANCH} v${__VERSION}
+        sed -E -i.bk 's/(NVIM_VERSION_PATCH) 0/\1 1/; s/(NVIM_VERSION_PRERELEASE) ""/\1 "-dev"/' CMakeLists.txt && rm CMakeLists.txt.bk
+        git commit -m '${__BUMP_MSG}' CMakeLists.txt
+        git push origin ${__RELEASE_BRANCH}
+EOF
+  fi
+  echo "    - Update website: index.html"
+}
+
 if ! test "$ARG1" = '--only-bump' ; then
   _do_release_commit
 fi
 _do_bump_commit
-echo "
-Next steps:
-    - Run tests/CI (version_spec.lua)!
-    - Push the tag:
-        git push origin tag v${__VERSION}
-    - Update website: index.html"
+_print_next_steps
