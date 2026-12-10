@@ -2889,8 +2889,7 @@ impl CellBuffer {
         request: CompositorLineRequest<'_>,
         layers: &Layers<CompositorLayer<'_>>,
     ) -> CompositorResult<CompositorSubmission> {
-        let mut line =
-            self.prepare_line(request.start_column, request.end_column, request.flags)?;
+        let mut line = self.prepare_line(request.start_column, request.end_column)?;
         let line_end = line.columns.end;
         let default_grid_id = layers.default_layer().grid.id();
         let mut column = line.columns.start;
@@ -2948,13 +2947,8 @@ impl CellBuffer {
         self.finish_line(line, request.flags, allow_wrap, request.abort_on_invalid)
     }
 
-    /// Prepares one line and applies invalid-line edge expansion.
-    fn prepare_line(
-        &self,
-        start_col: i32,
-        end_col: i32,
-        flags: LineFlags,
-    ) -> CompositorResult<CompositorLine> {
+    /// Includes adjacent cells so a redraw can preserve wide glyphs at either edge.
+    fn prepare_line(&self, start_col: i32, end_col: i32) -> CompositorResult<CompositorLine> {
         let width =
             i32::try_from(self.characters.len()).map_err(|_| CompositorError::InvalidLineState)?;
         let mut start_col = start_col.max(0);
@@ -2962,15 +2956,13 @@ impl CellBuffer {
         let mut skip_start = 0;
         let mut skip_end = 0;
 
-        if flags.contains(LineFlags::INVALID) {
-            if start_col > 0 {
-                start_col -= 1;
-                skip_start = 1;
-            }
-            if end_col < width {
-                end_col += 1;
-                skip_end = 1;
-            }
+        if start_col > 0 {
+            start_col -= 1;
+            skip_start = 1;
+        }
+        if end_col < width {
+            end_col += 1;
+            skip_end = 1;
         }
 
         let start_col =
@@ -5303,7 +5295,7 @@ mod tests {
         let mut compositor = CellBuffer::new();
 
         compositor.resize(2);
-        let mut line = compositor.prepare_line(0, 2, LineFlags::default()).unwrap();
+        let mut line = compositor.prepare_line(0, 2).unwrap();
         assert_eq!(line.columns, 0..2);
         compositor
             .try_compose_grid_segment(&mut line, 0..2, foreground, None)
