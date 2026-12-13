@@ -5,12 +5,13 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'nightly or an existing vMAJOR.MINOR.PATCH tag'
+        description: 'nightly or an existing vMAJOR.MINOR.PATCH[-alpha.N] tag'
         required: false
         default: nightly
   push:
     tags:
       - v[0-9]+.[0-9]+.[0-9]+
+      - v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+
 
 permissions:
   contents: read
@@ -27,6 +28,7 @@ jobs:
       build_needed: ${{ steps.changes.outputs.build_needed }}
       build_type: ${{ steps.build.outputs.build_type }}
       appimage_tag: ${{ steps.build.outputs.appimage_tag }}
+      prerelease: ${{ steps.build.outputs.prerelease }}
       tag_name: ${{ steps.build.outputs.tag_name }}
       source_sha: ${{ steps.build.outputs.source_sha }}
     steps:
@@ -64,16 +66,21 @@ jobs:
 
           if [ "$tag_name" = nightly ]; then
             source_sha="$(git rev-parse HEAD)"
-            build_type=RelWithDebInfo
-            appimage_tag=nightly
-          else
-            if [[ ! "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              printf 'Expected nightly or an existing vMAJOR.MINOR.PATCH tag.\n' >&2
-              exit 1
-            fi
+          elif [[ "$tag_name" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-alpha\.[0-9]+)?$ ]]; then
             source_sha="$(git rev-parse --verify "refs/tags/${tag_name}^{commit}")"
+          else
+            printf 'Expected nightly or an existing vMAJOR.MINOR.PATCH[-alpha.N] tag.\n' >&2
+            exit 1
+          fi
+
+          if [[ "$tag_name" == nightly || "$tag_name" == *-alpha.* ]]; then
+            build_type=RelWithDebInfo
+            appimage_tag="$tag_name"
+            prerelease=true
+          else
             build_type=Release
             appimage_tag=latest
+            prerelease=false
           fi
 
           {
@@ -81,6 +88,7 @@ jobs:
             printf 'source_sha=%s\n' "$source_sha"
             printf 'build_type=%s\n' "$build_type"
             printf 'appimage_tag=%s\n' "$appimage_tag"
+            printf 'prerelease=%s\n' "$prerelease"
           } >> "$GITHUB_OUTPUT"
 
   linux:
@@ -260,6 +268,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TAG_NAME: ${{ needs.setup.outputs.tag_name }}
+      PRERELEASE: ${{ needs.setup.outputs.prerelease }}
     concurrency:
       group: release-publish
       cancel-in-progress: false
@@ -309,7 +318,9 @@ jobs:
               printf 'Release tag %s changed during the build.\n' "$TAG_NAME" >&2
               exit 1
             fi
-            tags+=(stable)
+            if [ "$PRERELEASE" = false ]; then
+              tags+=(stable)
+            fi
           fi
 
           for tag in "${tags[@]}"; do
@@ -323,7 +334,14 @@ jobs:
               gh release delete "$tag" --yes
             fi
 
-            options=(--latest)
+            if [ "$PRERELEASE" = true ]; then
+              options=(--latest=false --prerelease)
+            elif [ "$tag" = stable ]; then
+              options=(--latest=false)
+            else
+              options=(--latest)
+            fi
+
             if [[ "$tag" == nightly || "$tag" == stable ]]; then
               ref="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" \
                 --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")"
@@ -333,10 +351,6 @@ jobs:
               else
                 gh api --silent --method POST "repos/$GH_REPO/git/refs" \
                   -f "ref=refs/tags/$tag" -f "sha=$NVIM_COMMIT"
-              fi
-              options=(--latest=false)
-              if [ "$tag" == nightly ]; then
-                options+=(--prerelease)
               fi
             fi
 
