@@ -51,7 +51,12 @@ if [[ $OS == Linux ]]; then
 elif [[ $OS == Darwin ]]; then
   if [[ -n ${TEST:-} ]]; then
     brew untap aws/tap
-    brew install cpanminus fish fswatch
+    test_packages=(cpanminus fswatch)
+    # On Intel, installing fish can trigger a CMake source build.
+    if [[ $ARCH != x86_64 ]]; then
+      test_packages+=(fish)
+    fi
+    brew install "${test_packages[@]}"
 
     npm install -g neovim
     npm link neovim
