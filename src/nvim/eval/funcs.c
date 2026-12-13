@@ -3414,13 +3414,10 @@ void f_jobstart(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
       shell_free_argv(argv);
       return;
     }
-    if (curbuf->terminal) {
-      if (terminal_running(curbuf->terminal)) {
-        semsg(_("Terminal already connected to buffer %d"), curbuf->handle);
-        shell_free_argv(argv);
-        return;
-      }
-      buf_close_terminal(curbuf);
+    if (curbuf->terminal && terminal_running(curbuf->terminal)) {
+      semsg(_("Terminal already connected to buffer %d"), curbuf->handle);
+      shell_free_argv(argv);
+      return;
     }
     assert(!rpc);
     term_name = "xterm-256color";
@@ -3455,6 +3452,7 @@ void f_jobstart(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     buf_T *const buf = curbuf;
 
     // Unset 'swapfile' to ensure no swapfile is created.
+    int saved_swapfile = buf->b_p_swf;
     buf->b_p_swf = false;
     // If the buffer isn't loaded, open a memfile here to avoid spurious autocommands
     // from open_buffer() when updating the terminal buffer later.
@@ -3465,8 +3463,18 @@ void f_jobstart(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
       return;
     }
 
+    Error err = ERROR_INIT;
     channel_incref(chan);
-    channel_terminal_alloc(buf, chan);
+    channel_terminal_alloc(buf, chan, &err);
+    if (chan->term == NULL) {
+      buf->b_p_swf = saved_swapfile;
+      proc_stop(&chan->stream.proc);
+      channel_decref(chan);
+      rettv->vval.v_number = 0;
+      emsg(err.msg);
+      api_clear_error(&err);
+      return;
+    }
 
     apply_autocmds(EVENT_BUFFILEPRE, NULL, NULL, false, buf);
 
@@ -3499,7 +3507,6 @@ void f_jobstart(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
       goto term_done;  // Terminal may be destroyed during autocommands.
     }
 
-    Error err = ERROR_INIT;
     buf->b_locked++;
     // Set (deprecated) buffer-local vars (prefer 'channel' buffer-local option).
     dict_set_var(buf->b_vars, cstr_as_string("terminal_job_id"),

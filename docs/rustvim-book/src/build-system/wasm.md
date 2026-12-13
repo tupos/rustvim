@@ -40,6 +40,7 @@ The native and target outputs are separate:
 
 ```text
 .deps/usr/                  Native dependencies
+.deps/zig/                  Host Zig compiler used for both builds
 .deps/emsdk/                Emscripten SDK, when installed here
 .deps/wasm/usr/             WASM dependencies and static parser archives
 build/bin/nvim             Native editor used by generators
@@ -80,7 +81,8 @@ The build script configures a separate dependency tree:
 ```sh
 emcmake cmake -S cmake.deps -B .deps/wasm -G Ninja \
   -DUSE_BUNDLED_LUAJIT=OFF -DUSE_BUNDLED_LUA=ON \
-  -DUSE_BUNDLED_TS_PARSERS=ON -DCMAKE_C_FLAGS=-pthread
+  -DUSE_BUNDLED_TS_PARSERS=ON -DCMAKE_C_FLAGS=-pthread \
+  -DZIG_INSTALL_DIR="$PWD/.deps/zig"
 cmake --build .deps/wasm -j"$(nproc)"
 ```
 
@@ -91,6 +93,17 @@ shared-memory build.
 
 The dependency CMake files also supply libuv's required POSIX helper
 sources and forward the target compiler flags to Lua's Makefile.
+
+### Terminal library
+
+`ZIG_INSTALL_DIR` points the cross build to the compiler already fetched
+by the native dependency build. `BuildGhosttyWasm.cmake` uses that compiler
+to build Ghostty's `ghostty-vt-static` target for `wasm32-emscripten`.
+The target enables atomics, bulk memory, and mutable globals so Emscripten
+can use the archive in the editor's shared-memory module.
+
+The recipe installs the archive as `.deps/wasm/usr/lib/libghostty-vt.a`.
+CMake passes it to Emscripten with the other libraries at the final link.
 
 ## Compiling Rust and linking the editor
 

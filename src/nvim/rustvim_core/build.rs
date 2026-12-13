@@ -107,8 +107,16 @@ fn link_cmake_library(cache: &str, key: &str) {
 
     println!("cargo::rustc-link-search=native={}", directory.display());
     if path.extension().is_some_and(|extension| extension == "a") {
-        // Preserve CMake's archive selection when shared libraries coexist.
-        println!("cargo::rustc-link-lib=static:-bundle={name}");
+        let modifiers = if key == "GHOSTTY_LIBRARY"
+            && env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
+        {
+            // Darwin can pick the Ghostty dylib for -lghostty-vt.
+            // Whole-archive makes rustc pass the archive path to -force_load.
+            "-bundle,+whole-archive"
+        } else {
+            "-bundle"
+        };
+        println!("cargo::rustc-link-lib=static:{modifiers}={name}");
     } else {
         println!("cargo::rustc-link-lib={name}");
     }
@@ -186,6 +194,7 @@ fn main() {
 
     link_cmake_library(&cache, "LUV_LIBRARY");
     link_cmake_library(&cache, "TREESITTER_LIBRARY");
+    link_cmake_library(&cache, "GHOSTTY_LIBRARY");
 
     println!("cargo::rustc-check-cfg=cfg(rustvim_gnu_iconv)");
     if cmake_cache_enabled(&cache, "ICONV_USES_LIBICONV") {

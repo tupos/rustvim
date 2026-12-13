@@ -42,7 +42,8 @@ source "$wasm_sdk/emsdk_env.sh"
 
 emcmake cmake -S "$wasm_root/cmake.deps" -B "$wasm_deps" -G Ninja \
   -DUSE_BUNDLED_LUAJIT=OFF -DUSE_BUNDLED_LUA=ON \
-  -DUSE_BUNDLED_TS_PARSERS=ON -DCMAKE_C_FLAGS=-pthread
+  -DUSE_BUNDLED_TS_PARSERS=ON -DCMAKE_C_FLAGS=-pthread \
+  -DZIG_INSTALL_DIR="$wasm_host_deps/zig"
 cmake --build "$wasm_deps" -j"$(nproc)"
 
 emcmake cmake -S "$wasm_root" -B "$wasm_build" -G Ninja \

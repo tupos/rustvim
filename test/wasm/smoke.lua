@@ -14,6 +14,18 @@ local win = api.nvim_open_win(0, false, {
 api.nvim_win_set_config(win, { relative = 'editor', row = 2, col = 3 })
 api.nvim_win_close(win, true)
 
+for _, text in ipairs({ 'first terminal', 'second terminal' }) do
+  local buf = api.nvim_create_buf(false, true)
+  api.nvim_set_current_buf(buf)
+  local channel = api.nvim_open_term(buf, {})
+  api.nvim_chan_send(channel, text)
+  local received = vim.wait(1000, function()
+    return api.nvim_buf_get_lines(buf, 0, 1, false)[1] == text
+  end)
+  assert(received, 'terminal output did not reach the buffer')
+  api.nvim_buf_delete(buf, { force = true })
+end
+
 assert(not pcall(error, 'expected Lua error'))
 assert(#api.nvim_get_runtime_file('parser/*', true) == 0)
 local available = vim.treesitter.language._complete()

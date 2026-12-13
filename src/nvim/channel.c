@@ -324,7 +324,8 @@ static void free_channel_event(void **argv)
   channel_destroy(chan);
 }
 
-static void channel_destroy_early(Channel *chan)
+/// Discards the most recently allocated channel before it is opened.
+void channel_destroy_early(Channel *chan)
 {
   if ((chan->id != --next_chan_id)) {
     abort();
@@ -873,11 +874,11 @@ static void channel_callback_call(Channel *chan, CallbackReader *reader)
   }
 }
 
-/// Allocate terminal for channel
+/// Allocates a terminal for the channel. Sets `err` and leaves `chan->term` NULL on failure.
 ///
 /// Channel `chan` is assumed to be an open pty channel,
 /// and `buf` is assumed to be a new, unmodified buffer.
-void channel_terminal_alloc(buf_T *buf, Channel *chan)
+void channel_terminal_alloc(buf_T *buf, Channel *chan, Error *err)
 {
   TerminalOptions topts = {
     .data = chan,
@@ -890,9 +891,14 @@ void channel_terminal_alloc(buf_T *buf, Channel *chan)
     .close_cb = term_close,
     .force_crlf = false,
   };
+  OptInt saved_channel = buf->b_p_channel;
   buf->b_p_channel = (OptInt)chan->id;  // 'channel' option
   channel_incref(chan);
-  chan->term = terminal_alloc(buf, topts);
+  chan->term = terminal_alloc(buf, topts, err);
+  if (chan->term == NULL) {
+    buf->b_p_channel = saved_channel;
+    channel_decref(chan);
+  }
 }
 
 static void term_read_pause(bool pause, void *data)

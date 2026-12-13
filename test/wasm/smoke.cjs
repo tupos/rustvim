@@ -40,7 +40,7 @@ async function main() {
     if (error?.status !== 0) throw error;
   }
   assert.equal(editor.FS.readFile('/wasm-smoke-ok', { encoding: 'utf8' }), 'ok\n');
-  console.log('WASM shared memory, Unicode editing, floating windows, Lua errors, and parsers passed.');
+  console.log('WASM shared memory, Unicode editing, floating windows, terminals, Lua errors, and parsers passed.');
 }
 
 main().catch((error) => {

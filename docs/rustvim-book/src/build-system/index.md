@@ -24,6 +24,28 @@ The stable compiler is selected by `rust-toolchain.toml`. The Makefile
 selects one nightly toolchain for formatting and the WASM build.
 `make rust-toolchains` installs both.
 
+## Bundled terminal library
+
+Rustvim uses libghostty-vt to interpret escape sequences and track the
+contents and cursor of a terminal buffer.
+
+When CMake configures `.deps`, `GetZig.cmake` downloads a Zig compiler
+for the build host and extracts it to `.deps/zig`. This applies to the
+bundled build on FreeBSD and OpenBSD as well. `cmake.deps/deps.txt` pins
+the archives and checksums for Zig, Ghostty, and Ghostty's source
+packages.
+
+During the dependency build, `BuildGhostty.cmake` gives Ghostty the
+bundled compiler and its extracted source packages. Zig resolves those
+packages locally through `--system`. An offline build with
+`USE_EXISTING_SRC_DIR=ON` reuses the compiler and the extracted sources.
+
+Ghostty installs its library and headers under `.deps/usr`. The editor's
+CMake configuration records the selected library in `GHOSTTY_LIBRARY`.
+Cargo reads the same entry when linking Rust tests. Set
+`USE_BUNDLED_GHOSTTY=OFF` when configuring the dependencies to use an
+installed libghostty-vt.
+
 A cross build also needs programs that run on the build machine. Lua and a
 native editor execute generators; the resulting editor is compiled for the
 target platform. The [WASM build](wasm.md) explains this separation and the
