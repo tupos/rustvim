@@ -569,7 +569,8 @@ Terminal *terminal_alloc(buf_T *buf, TerminalOptions opts, Error *err)
     api_set_error(err, kErrorTypeException, "%s", _("Failed to create terminal: out of memory"));
     return NULL;
   case GHOSTTY_INVALID_VALUE:
-    api_set_error(err, kErrorTypeException, "%s", _("Failed to create terminal: invalid arguments"));
+    api_set_error(err, kErrorTypeException, "%s",
+                  _("Failed to create terminal: invalid arguments"));
     return NULL;
   default:
     api_set_error(err, kErrorTypeException, _("Failed to create terminal (Ghostty error %d)"),
