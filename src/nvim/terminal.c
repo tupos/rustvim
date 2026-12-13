@@ -551,28 +551,48 @@ static GhosttyMouseButton held_mouse_button(Terminal *term)
 /// @param buf Buffer used for presentation of the terminal.
 /// @param opts PTY process channel, various terminal properties and callbacks.
 ///
-/// @return the terminal instance.
-Terminal *terminal_alloc(buf_T *buf, TerminalOptions opts)
+/// @param[out] err Reason Ghostty could not create the terminal, if any.
+/// @return the terminal instance, or NULL on failure.
+Terminal *terminal_alloc(buf_T *buf, TerminalOptions opts, Error *err)
   FUNC_ATTR_NONNULL_ALL
 {
+  // If win has zero size (hidden float, 'cmdheight'), use the pty_proc_init() default.
+  opts.width = opts.width ? opts.width : 80;
+  opts.height = opts.height ? opts.height : 24;
+
+  GhosttyTerminal ghostty;
+  GhosttyResult result = ghostty_terminal_new(NULL, &ghostty, opts.width, opts.height);
+  switch (result) {
+  case GHOSTTY_SUCCESS:
+    break;
+  case GHOSTTY_OUT_OF_MEMORY:
+    api_set_error(err, kErrorTypeException, "%s", _("Failed to create terminal: out of memory"));
+    return NULL;
+  case GHOSTTY_INVALID_VALUE:
+    api_set_error(err, kErrorTypeException, "%s", _("Failed to create terminal: invalid arguments"));
+    return NULL;
+  default:
+    api_set_error(err, kErrorTypeException, _("Failed to create terminal (Ghostty error %d)"),
+                  (int)result);
+    return NULL;
+  }
+  if (buf->terminal) {
+    buf_close_terminal(buf);
+  }
+
   // Clear the previous terminal's exit message before the new terminal can close.
   uint32_t exitmsg_ns =
     (uint32_t)nvim_create_namespace(STATIC_CSTR_AS_STRING("nvim.terminal.exitmsg"));
   extmark_clear(buf, exitmsg_ns, 0, 0, MAXLNUM - 1, MAXCOL);
 
-  // If win has zero size (hidden float, 'cmdheight'), use the pty_proc_init() default.
-  opts.width = opts.width ? opts.width : 80;
-  opts.height = opts.height ? opts.height : 24;
-
   // Create a new terminal instance and configure it
   Terminal *term = xcalloc(1, sizeof(Terminal));
   term->opts = opts;
+  term->ghostty = ghostty;
 
   // Associate the terminal instance with the new buffer
   term->buf_handle = buf->handle;
   buf->terminal = term;
-  // Create Ghostty
-  assert_ok(ghostty_terminal_new(NULL, &term->ghostty, opts.width, opts.height));
   term->width = opts.width;
   term->height = opts.height;
   // The real limit is set after TermOpen, which may change 'scrollback'.

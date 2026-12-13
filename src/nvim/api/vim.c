@@ -1155,15 +1155,11 @@ Integer nvim_open_term(Buffer buf, Dict(open_term) *opts, Error *err)
     return 0;
   }
 
-  bool may_read_buffer = true;
-  if (b->terminal) {
-    if (terminal_running(b->terminal)) {
-      api_set_error(err, kErrorTypeException,
-                    "Terminal already connected to buffer %d", b->handle);
-      return 0;
-    }
-    buf_close_terminal(b);
-    may_read_buffer = false;
+  bool may_read_buffer = b->terminal == NULL;
+  if (!may_read_buffer && terminal_running(b->terminal)) {
+    api_set_error(err, kErrorTypeException,
+                  "Terminal already connected to buffer %d", b->handle);
+    return 0;
   }
 
   LuaRef cb = LUA_NOREF;
@@ -1196,7 +1192,14 @@ Integer nvim_open_term(Buffer buf, Dict(open_term) *opts, Error *err)
   }
 
   channel_incref(chan);
-  chan->term = terminal_alloc(b, topts);
+  chan->term = terminal_alloc(b, topts, err);
+  if (chan->term == NULL) {
+    kv_destroy(contents);
+    api_free_luaref(cb);
+    channel_decref(chan);
+    channel_destroy_early(chan);
+    return 0;
+  }
   terminal_open(&chan->term, b);
   if (chan->term != NULL) {
     terminal_check_size(chan->term);
