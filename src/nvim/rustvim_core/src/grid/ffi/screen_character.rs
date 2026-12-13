@@ -205,7 +205,8 @@ mod tests {
             let mut first = 123;
             let mut cells = 0;
             // SAFETY: Each input is terminated and both outputs are writable locals.
-            let glyph = unsafe { unittest_schar_from_cluster(input.as_ptr(), &mut first, &mut cells) };
+            let glyph =
+                unsafe { unittest_schar_from_cluster(input.as_ptr(), &mut first, &mut cells) };
             assert_eq!((glyph, first), (0, expected));
         }
     }

@@ -51,3 +51,34 @@ WASMTIME_SHA256 7226b04a8d87a3dc2cca2e440622db1fd5b5c2e458be75b674b2eedf985ae76a
 
 UNCRUSTIFY_URL https://github.com/uncrustify/uncrustify/archive/uncrustify-0.83.0.tar.gz
 UNCRUSTIFY_SHA256 1d4d3ab3a991c66eb24cb0a3e690573b4882fd98bc6ec64a01c283998c20dc87
+
+GHOSTTY_URL https://release.files.ghostty.org/libghostty-vt/1.1.0/libghostty-vt-1.1.0.tar.gz
+GHOSTTY_SHA256 e6bc7f1299b57c74c61fbf8d8a05cc102974d0a848731dae568bb7a362eee570
+
+GHOSTTY_PACKAGES_URL https://release.files.ghostty.org/libghostty-vt/1.1.0/libghostty-vt-1.1.0-deps.tar.gz
+GHOSTTY_PACKAGES_SHA256 a4165a3ad16193a0740eb77d1b1379d43cfd90f42d42a89bf74ce21794eb5ac8
+
+ZIG_X86_64_LINUX_URL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+ZIG_X86_64_LINUX_SHA256 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+ZIG_AARCH64_LINUX_URL https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz
+ZIG_AARCH64_LINUX_SHA256 a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795
+
+ZIG_X86_64_MACOS_URL https://ziglang.org/download/0.17.1/zig-x86_64-macos-0.17.1.tar.xz
+ZIG_X86_64_MACOS_SHA256 9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7
+ZIG_AARCH64_MACOS_URL https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz
+ZIG_AARCH64_MACOS_SHA256 75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d
+
+ZIG_X86_64_WINDOWS_URL https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip
+ZIG_X86_64_WINDOWS_SHA256 b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e
+ZIG_AARCH64_WINDOWS_URL https://ziglang.org/download/0.17.1/zig-aarch64-windows-0.17.1.zip
+ZIG_AARCH64_WINDOWS_SHA256 4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15
+
+ZIG_X86_64_FREEBSD_URL https://ziglang.org/download/0.17.1/zig-x86_64-freebsd-0.17.1.tar.xz
+ZIG_X86_64_FREEBSD_SHA256 fd8b9728f05db2a9942fc1f18087c0e0d6dfccb7a51557b06cf026d3e4c78542
+ZIG_AARCH64_FREEBSD_URL https://ziglang.org/download/0.17.1/zig-aarch64-freebsd-0.17.1.tar.xz
+ZIG_AARCH64_FREEBSD_SHA256 5ebd395db8996df2bfe1c252b5b6848ec8fad886192cbd88358fbcbf91c91703
+
+ZIG_X86_64_OPENBSD_URL https://ziglang.org/download/0.17.1/zig-x86_64-openbsd-0.17.1.tar.xz
+ZIG_X86_64_OPENBSD_SHA256 282bd7041d25c4280d66626461c7e946d5553b5b31719de68aa1b27ddb39ed9f
+ZIG_AARCH64_OPENBSD_URL https://ziglang.org/download/0.17.1/zig-aarch64-openbsd-0.17.1.tar.xz
+ZIG_AARCH64_OPENBSD_SHA256 cb23acb22dc53674d399e0e935568aad94f15055d5e12f8d776f93fb5836d17c

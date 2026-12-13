@@ -407,6 +407,10 @@ cmake --build .deps
 ```
 
 By default the native libraries and headers are placed in `.deps/usr`.
+When configuring bundled dependencies, CMake downloads Zig for the build host
+and extracts it directly into `.deps/zig`. The libghostty-vt build uses that
+compiler.
+
 With Rust installed, build Rustvim:
 
 ```bash
@@ -420,7 +424,7 @@ These settings control native dependencies. Cargo still uses `Cargo.lock`
 to select Rust dependencies.
 
 1. Manually install the dependencies:
-    - libuv libluv luajit lua-lpeg tree-sitter tree-sitter-c tree-sitter-lua tree-sitter-markdown tree-sitter-query tree-sitter-vim tree-sitter-vimdoc unibilium
+    - libghostty-vt libuv libluv luajit lua-lpeg tree-sitter tree-sitter-c tree-sitter-lua tree-sitter-markdown tree-sitter-query tree-sitter-vim tree-sitter-vimdoc unibilium
 2. Run CMake:
    ```bash
    cmake -B build -G Ninja -D CMAKE_BUILD_TYPE=RelWithDebInfo
@@ -521,7 +525,7 @@ General requirements:
 - A C compiler: GCC or Clang on Unix-like systems, or MSVC on Windows.
 - GNU Make for the repository's Makefile shortcuts; use `gmake` on BSD.
 - Rust and Cargo; see [Rust and Cargo](#rust-and-cargo).
-- CMake version 3.16+, built with TLS/SSL support
+- CMake version 3.19+, built with TLS/SSL support
   - Optional: Get the latest CMake from https://cmake.org/download/
     - Provides a shell script which works on most Linux systems. After running it, ensure the resulting `cmake` binary is in your $PATH so the Nvim build will find it.
 

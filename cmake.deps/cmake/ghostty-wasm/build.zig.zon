@@ -1,0 +1,9 @@
+.{
+    .name = .rustvim_ghostty_vt,
+    .version = "0.0.0",
+    .fingerprint = 0x44b3661ecf561861,
+    .dependencies = .{
+        .ghostty = .{ .path = "../ghostty" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon" },
+}

@@ -186,6 +186,7 @@ fn main() {
 
     link_cmake_library(&cache, "LUV_LIBRARY");
     link_cmake_library(&cache, "TREESITTER_LIBRARY");
+    link_cmake_library(&cache, "GHOSTTY_LIBRARY");
 
     println!("cargo::rustc-check-cfg=cfg(rustvim_gnu_iconv)");
     if cmake_cache_enabled(&cache, "ICONV_USES_LIBICONV") {
