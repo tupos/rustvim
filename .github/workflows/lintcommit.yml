@@ -21,7 +21,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Build
         run: |
@@ -33,6 +33,8 @@ jobs:
 
       - name: Test commit-message rules
         run: build/bin/nvim --clean -l scripts/lintcommit.lua _test
+
+      - uses: $/.github/actions/cache-save
 
       - name: lintcommit
         run: cmake --build build --target lintcommit
