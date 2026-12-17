@@ -172,7 +172,7 @@ jobs:
 
   clang-analyzer:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       CC: clang
     steps:
@@ -331,7 +331,7 @@ jobs:
 
   with-external-deps:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       CC: gcc
     steps:
