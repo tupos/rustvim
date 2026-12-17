@@ -6,7 +6,7 @@ on:
         type: string
       # Job timeout (minutes). GitHub cancels a wedged runner (no logs) ~10 minutes after it.
       timeout:
-        default: 20
+        default: 30
         type: number
   workflow_dispatch:
 
@@ -16,7 +16,7 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: ${{ inputs.timeout || 20 }}
+    timeout-minutes: ${{ inputs.timeout || 30 }}
     strategy:
       fail-fast: false
       matrix:

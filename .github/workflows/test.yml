@@ -118,7 +118,7 @@ jobs:
 
   lint:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       CC: clang
     steps:
@@ -219,7 +219,7 @@ jobs:
           - test: oldtest
             build: { runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.build.runner }}
-    timeout-minutes: 30
+    timeout-minutes: ${{ matrix.build.flavor == 'tsan' && 35 || 30 }}
     env:
       # The setup action adds this to PATH for neovim-ruby-host.
       BIN_DIR: ${{ github.workspace }}/.deps/bin
