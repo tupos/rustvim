@@ -27,7 +27,8 @@ on:
       - '.stylua2.toml'
       - '.styluaignore'
       - '.github/actions/setup/**'
-      - '.github/actions/cache/**'
+      - '.github/actions/cache-restore/**'
+      - '.github/actions/cache-save/**'
       - '.github/scripts/install_deps.sh'
       - '.github/scripts/env.ps1'
       - '.github/workflows/test.yml'
@@ -59,7 +60,8 @@ on:
       - '.stylua2.toml'
       - '.styluaignore'
       - '.github/actions/setup/**'
-      - '.github/actions/cache/**'
+      - '.github/actions/cache-restore/**'
+      - '.github/actions/cache-save/**'
       - '.github/scripts/install_deps.sh'
       - '.github/scripts/env.ps1'
       - '.github/workflows/test.yml'
@@ -96,13 +98,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Build third-party deps
         run: |
           set -eu
           cmake -S cmake.deps --preset ci
           cmake --build .deps -j"$(nproc)"
+
+      - uses: $/.github/actions/cache-save
 
       - name: Lint C
         env:
@@ -122,7 +126,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Install stylua
         run: |
@@ -136,6 +140,8 @@ jobs:
 
       - name: Configure lint build
         run: make -j"$(nproc)" build/.ran-cmake CMAKE_EXTRA_FLAGS=-DCI_LINT=ON
+
+      - uses: $/.github/actions/cache-save
 
       - if: "!cancelled()"
         name: Determine if run should be aborted
@@ -174,12 +180,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
       - name: Build third-party deps
         run: |
           cmake -S cmake.deps --preset ci
           cmake --build .deps
           cmake --preset ci
+      - uses: $/.github/actions/cache-save
       - run: cmake --build build --target clang-analyzer
 
   posix:
@@ -198,7 +205,6 @@ jobs:
             { runner: ubuntu-24.04, os: ubuntu, flavor: tsan, cc: clang, flags: -D ENABLE_TSAN=ON },
             { runner: ubuntu-24.04, os: ubuntu, flavor: release, cc: gcc, flags: -D CMAKE_BUILD_TYPE=Release -D ENABLE_TRANSLATIONS=ON },
             { runner: ubuntu-24.04-arm, os: ubuntu, flavor: arm, cc: clang, flags: -D CMAKE_BUILD_TYPE=RelWithDebInfo },
-            { runner: macos-15-intel, os: macos, flavor: intel, cc: clang, flags: -D CMAKE_FIND_FRAMEWORK=NEVER, deps_flags: -D CMAKE_FIND_FRAMEWORK=NEVER },
             { runner: macos-26, os: macos, flavor: arm, cc: clang, flags: -D CMAKE_FIND_FRAMEWORK=NEVER, deps_flags: -D CMAKE_FIND_FRAMEWORK=NEVER },
             { runner: ubuntu-24.04, os: ubuntu, flavor: puc-lua, cc: gcc, deps_flags: -D USE_BUNDLED_LUAJIT=OFF -D USE_BUNDLED_LUA=ON, flags: -D PREFER_LUA=ON },
           ]
@@ -228,7 +234,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
         with:
           install_flags: "--test"
 
@@ -258,6 +264,8 @@ jobs:
           cmake -S cmake.deps --preset ci -D CMAKE_BUILD_TYPE=Debug $BUILD_DEPS_FLAGS
           cmake --build .deps
 
+      - uses: $/.github/actions/cache-save
+
       - name: Build
         env:
           BUILD_FLAGS: ${{ matrix.build.flags }}
@@ -277,15 +285,10 @@ jobs:
         name: functionaltest
         timeout-minutes: 20
         env:
-          # With parallel tests, use shorter timeout for a single group.
-          TEST_TIMEOUT: 600
-        run: |
-          set +e
-          # `-k 0` tells ninja to continue running all targets even if some fail.
-          cmake --build build --target functionaltest-parallel -j 2 -- -k 0
-          exit_code="$?"
-          cmake --build build --target functionaltest-summary
-          exit "$exit_code"
+          # macOS runners have only 3 vCPUs. tsan already saturates CPU at jobs=2.
+          TEST_JOBS: ${{ (matrix.build.os == 'macos' || matrix.build.flavor == 'tsan') && 2 || 3 }}
+          TEST_TIMEOUT: 600 # Per test-group.
+        run: cmake --build build --target functionaltest
 
       - if: ${{ matrix.test == 'oldtest' }}
         name: oldtest
@@ -324,7 +327,7 @@ jobs:
         run: cat $(find "$LOG_DIR" -type f)
 
   windows:
-    uses: ./.github/workflows/test_windows.yml
+    uses: $/.github/workflows/test_windows.yml
 
   with-external-deps:
     runs-on: ubuntu-24.04-arm
@@ -336,7 +339,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/setup
 
       - name: Install dependencies
         run: |
@@ -357,6 +360,8 @@ jobs:
         run: |
           cmake -S cmake.deps --preset external_deps
           cmake --build .deps
+
+      - uses: $/.github/actions/cache-save
 
       - name: Build
         run: |
