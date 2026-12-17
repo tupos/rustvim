@@ -3,6 +3,13 @@ description: "Saves the .deps cache restored by $/.github/actions/cache-restore.
 runs:
   using: "composite"
   steps:
+    - name: Save Zig archive
+      if: ${{ env.ZIG_ARCHIVE_CACHE_KEY != '' && hashFiles(env.ZIG_ARCHIVE) != '' }}
+      uses: actions/cache/save@v6.1.0
+      with:
+        path: ${{ env.ZIG_ARCHIVE }}
+        key: ${{ env.ZIG_ARCHIVE_CACHE_KEY }}
+
     - if: ${{ env.CACHE_HIT != 'true' }}
       uses: actions/cache/save@v6.1.0
       with:

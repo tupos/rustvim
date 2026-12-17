@@ -33,6 +33,39 @@ runs:
         path: .deps
         key: ${{ env.CACHE_KEY }}-${{ steps.image.outputs.version }}-${{ hashFiles('cmake**', '.github/**') }}
 
+    - id: zig-archive
+      if: ${{ steps.restore.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        set -eu
+        case "$RUNNER_ARCH" in
+          X64) arch=X86_64 ;;
+          ARM64) arch=AARCH64 ;;
+          *) exit 0 ;;
+        esac
+        os=$(printf '%s' "$RUNNER_OS" | tr '[:lower:]' '[:upper:]')
+        prefix=ZIG_${arch}_${os}
+        url=$(awk -v key="${prefix}_URL" '$1 == key { print $2 }' cmake.deps/deps.txt)
+        sha256=$(awk -v key="${prefix}_SHA256" '$1 == key { print $2 }' cmake.deps/deps.txt)
+        if [ -n "$url" ] && [ -n "$sha256" ]; then
+          printf 'path=.deps/%s\nkey=zig-archive-%s\n' "${url##*/}" "$sha256" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore Zig archive
+      id: zig-restore
+      if: ${{ steps.zig-archive.outputs.key != '' }}
+      uses: actions/cache/restore@v6.1.0
+      with:
+        path: ${{ steps.zig-archive.outputs.path }}
+        key: ${{ steps.zig-archive.outputs.key }}
+
+    - if: ${{ steps.zig-archive.outputs.key != '' && steps.zig-restore.outputs.cache-hit != 'true' }}
+      env:
+        ARCHIVE: ${{ steps.zig-archive.outputs.path }}
+        KEY: ${{ steps.zig-archive.outputs.key }}
+      run: printf 'ZIG_ARCHIVE=%s\nZIG_ARCHIVE_CACHE_KEY=%s\n' "$ARCHIVE" "$KEY" >> $GITHUB_ENV # zizmor: ignore[github-env]
+      shell: bash
+
     # For $/.github/actions/cache-save.
     - env:
         KEY: ${{ steps.restore.outputs.cache-primary-key }}
