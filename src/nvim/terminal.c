@@ -46,6 +46,7 @@
 #include "nvim/cursor_shape.h"
 #include "nvim/drawline.h"
 #include "nvim/drawscreen.h"
+#include "nvim/errors.h"
 #include "nvim/eval.h"
 #include "nvim/eval/typval.h"
 #include "nvim/eval/typval_defs.h"
@@ -383,6 +384,9 @@ void terminal_teardown(void)
 
 static void assert_ok(GhosttyResult res)
 {
+  if (res == GHOSTTY_OUT_OF_MEMORY) {
+    preserve_exit(e_outofmem);  // Like xmalloc().
+  }
   assert(res == GHOSTTY_SUCCESS);
 }
 
