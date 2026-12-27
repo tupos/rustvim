@@ -2087,7 +2087,7 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
       }
 
       // TODO(bfredl): refactor roadpost. it would be cool if the main
-      // loop used "ci.ptr" insted of "ptr" but this function is a mess
+      // loop used "ci.ptr" instead of "ptr" but this function is a mess
       const DecodedCluster decoded = rustvim_decode_cluster(ptr);
       const StrCharInfo ci = { .ptr = ptr, .chr = decoded.first };
       const ClusterInfo cli = decoded.cluster;
@@ -2219,7 +2219,7 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
         }
 
         if (has_decor && v > 0) {
-          // extmarks take preceedence over syntax.c
+          // extmarks take precedence over syntax.c
           syntax_attr = decor_attr;
           decor_attr = hl_combine_attr(decor_attr, extmark_attr);
           decor_conceal = decor_state.conceal;
