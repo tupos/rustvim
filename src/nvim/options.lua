@@ -5870,8 +5870,7 @@ local options = {
         assignment, useful for languages like C and Java: >vim
         	au FileType c,cpp,java set mps+==:;
 
-        <	For a more advanced way of using "%", see the matchit.vim plugin in
-        the $VIMRUNTIME/plugin directory. |add-local-help|
+        <	For a more advanced way of using "%", see |matchit|.
       ]=],
       full_name = 'matchpairs',
       list = 'onecomma',
@@ -6288,11 +6287,13 @@ local options = {
       abbreviation = 'mousef',
       defaults = false,
       desc = [=[
-        The window that the mouse pointer is on is automatically activated.
-        When changing the window layout or window focus in another way, the
-        mouse pointer is moved to the window with keyboard focus.  Off is the
-        default because it makes using the pull down menus a little goofy, as
-        a pointer transit may activate a window unintentionally.
+        Set (focus) the current window on mouse-hover, when the pointer enters
+        the window.  Ignored in Insert mode.
+
+        When changing the window layout or window focus in another way (e.g.
+        via Normal commands), the mouse pointer is moved to the window with
+        keyboard focus (GUI only).  In the |TUI| the pointer stays where it
+        is, and must leave that window and re-enter to focus it.
       ]=],
       full_name = 'mousefocus',
       redraw = { 'ui_option' },
