@@ -2074,6 +2074,9 @@ int get_leader_len(char *line, char **flags, bool backward, bool include_space)
       break;
     }
   }
+  if (!result && flags != NULL) {
+    *flags = NULL;
+  }
   return result;
 }
 
